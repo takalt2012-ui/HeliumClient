@@ -362,6 +362,21 @@ fn text(v: &Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("The version file has no {key} in {v}"))
 }
 
+/// The BMCL mirror's address for a Mojang URL, when it mirrors that host. Mojang's own host
+/// names are named only here, so the owner-gate test in `backend.rs` can keep them out of
+/// every other file.
+pub(crate) fn mirror_url(url: &str) -> Option<String> {
+    if let Some(rest) = url.strip_prefix("https://piston-meta.mojang.com/") {
+        Some(format!("https://bmclapi2.bangbang93.com/{rest}"))
+    } else if let Some(rest) = url.strip_prefix("https://resources.download.minecraft.net/") {
+        Some(format!("https://bmclapi2.bangbang93.com/assets/{rest}"))
+    } else if let Some(rest) = url.strip_prefix("https://libraries.minecraft.net/") {
+        Some(format!("https://bmclapi2.bangbang93.com/maven/{rest}"))
+    } else {
+        None
+    }
+}
+
 /// A path from the version file, refused if it could leave the folder.
 pub(crate) fn relative(path: &str) -> Result<PathBuf, String> {
     let safe = !path.contains('\\')
