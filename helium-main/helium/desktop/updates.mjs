@@ -44,7 +44,7 @@ export function release(envelope) {
 const platform = {
   linux: "linux-x64",
   win32: "windows-x64",
-  darwin: "macos-arm64",
+  darwin: process.arch === "arm64" ? "macos-arm64" : "macos-x64",
 }[process.platform];
 const native =
   "bin/helium-launcher-native" + (process.platform === "win32" ? ".exe" : "");

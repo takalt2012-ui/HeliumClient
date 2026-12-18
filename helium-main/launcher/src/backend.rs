@@ -19,7 +19,8 @@ pub fn issues_url() -> String {
 }
 pub const README_URL: &str = "https://github.com/GxpixamoDev/HeliumClient/blob/helium-desktop/helium-main/helium/desktop/README.md";
 /// The players' page on connecting an AI agent (the website's docs/agents.md).
-pub const AGENT_DOCS_URL: &str = "https://github.com/GxpixamoDev/HeliumClient/blob/helium-desktop/helium-main/docs/agents.md";
+pub const AGENT_DOCS_URL: &str =
+    "https://github.com/GxpixamoDev/HeliumClient/blob/helium-desktop/helium-main/docs/agents.md";
 /// This launcher's version: the release workflow sets `HORIZON_LAUNCHER_VERSION` from the
 /// tag it builds (no version-bump commits); other builds say Cargo.toml's.
 pub const VERSION: &str = version_or(option_env!("HORIZON_LAUNCHER_VERSION"));
@@ -525,9 +526,8 @@ pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, St
 /// Native Helium releases use the Minecraft version, for example `helium-26.4`.
 pub fn is_game_tag(tag: &str) -> bool {
     tag.strip_prefix("helium-").is_some_and(|version| {
-        let valid = |part: &str| {
-            (1..=4).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit())
-        };
+        let valid =
+            |part: &str| (1..=4).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit());
         let parts = version.split('.');
         (2..=3).contains(&parts.clone().count()) && parts.into_iter().all(valid)
     })
@@ -591,8 +591,17 @@ const FIRST_YEAR: u64 = 1000;
 
 pub fn release_order(tag: &str) -> ReleaseOrder {
     if is_game_tag(tag) {
-        let mut parts = tag["helium-".len()..].split('.').map(|p| p.parse().unwrap_or(0));
-        return ReleaseOrder::Semver([parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0)], (true, vec![]));
+        let mut parts = tag["helium-".len()..]
+            .split('.')
+            .map(|p| p.parse().unwrap_or(0));
+        return ReleaseOrder::Semver(
+            [
+                parts.next().unwrap_or(0),
+                parts.next().unwrap_or(0),
+                parts.next().unwrap_or(0),
+            ],
+            (true, vec![]),
+        );
     }
     if let Some(date) = crate::nightly::date_of(tag) {
         return ReleaseOrder::Nightly(date.to_owned());
@@ -841,7 +850,11 @@ pub fn latest(releases: &[Release]) -> Option<&Release> {
 /// The releases a launcher installs by itself: every one that is published as a release, so
 /// GitHub's latest when it comes out. The pre-releases of the old Alpha channel are left out.
 pub fn installable_updates(releases: &[Release]) -> Vec<Release> {
-    releases.iter().filter(|r| is_game_tag(&r.tag) || !r.prerelease).cloned().collect()
+    releases
+        .iter()
+        .filter(|r| is_game_tag(&r.tag) || !r.prerelease)
+        .cloned()
+        .collect()
 }
 
 /// How often a launcher left open looks for new releases: they come out several times a day.
@@ -2451,13 +2464,19 @@ pub fn java_game(
         )
     })?;
     let mut accounts = account::Accounts::load();
-let player = if let Some(local) = accounts.local_player().or_else(|| accounts.offline_account()) {
-        crate::java_launch::Player {
-            name: local.name.clone(),
-            uuid: local.uuid.clone(),
-            token: "0".into(),
-            xuid: String::new(),
-        }
+    let (player, demo) = if let Some(local) = accounts
+        .local_player()
+        .or_else(|| accounts.offline_account())
+    {
+        (
+            crate::java_launch::Player {
+                name: local.name.clone(),
+                uuid: local.uuid.clone(),
+                token: "0".into(),
+                xuid: String::new(),
+            },
+            true,
+        )
     } else {
         let pass = account::launch(
             &account::Endpoints::live(),
@@ -2470,18 +2489,13 @@ let player = if let Some(local) = accounts.local_player().or_else(|| accounts.of
             let _ = accounts.save_renewed();
         }
         if let Some((acc, secrets)) = pass.session.clone().or_else(|| pass.owner.clone()) {
-            let token = secrets.minecraft_token_clone();
             if secrets.owns_game() {
-                crate::java_launch::Player {
-                    name: acc.name,
-                    uuid: acc.uuid,
-                    token,
-                    xuid: secrets.xuid().to_string(),
-                }
-            } else {
-                crate::java_launch::Player {
-                    name: acc.name,
-                    uuid: acc.uuid,token,
+                let token = secrets.minecraft_token_clone();
+                (
+                    crate::java_launch::Player {
+                        name: acc.name,
+                        uuid: acc.uuid,
+                        token,
                         xuid: secrets.xuid().to_string(),
                     },
                     false,
@@ -3931,12 +3945,9 @@ pub use update_selection::{select_after_update, selection_after_install, Install
 /// Installs `tag` (or with "latest" the newest release, pre-releases left out). A manual install
 /// uses it for the instance Play starts. Updates maintain the old launcher's compatibility fields.
 pub fn install_tag(tag: &str, as_update: bool, progress: impl Fn(f32)) -> Result<String, String> {
-    install_tag_with(
-        tag,
-        as_update,
-        releases,
-        |release| install(release, progress),
-    )
+    install_tag_with(tag, as_update, releases, |release| {
+        install(release, progress)
+    })
 }
 
 fn install_tag_with(
@@ -5518,10 +5529,7 @@ pub fn {f}("
     fn each_mac_picks_the_build_for_its_processor() {
         assert_eq!(
             platform_assets("macos", "aarch64"),
-            Some((
-                "helium-macos-arm64.zip",
-                "helium-launcher-macos-arm64.zip"
-            ))
+            Some(("helium-macos-arm64.zip", "helium-launcher-macos-arm64.zip"))
         );
         assert_eq!(
             platform_assets("macos", "x86_64"),
@@ -5529,10 +5537,7 @@ pub fn {f}("
         );
         assert_eq!(
             platform_assets("windows", "x86_64"),
-            Some((
-                "helium-windows-x64.zip",
-                "helium-launcher-windows-x64.zip"
-            ))
+            Some(("helium-windows-x64.zip", "helium-launcher-windows-x64.zip"))
         );
         assert_eq!(
             platform_assets("windows", "aarch64"),
@@ -7435,7 +7440,10 @@ pub fn {f}("
         let defaults = Links::default();
         assert!(defaults.discord.is_empty());
         assert!(defaults.sponsor.is_empty());
-        assert_eq!(defaults.website, "https://github.com/GxpixamoDev/HeliumClient");
+        assert_eq!(
+            defaults.website,
+            "https://github.com/GxpixamoDev/HeliumClient"
+        );
         assert_eq!(
             Links::parse(r#"{"roadmap":"https://example.org/tasks","docs":" "}"#),
             Links {

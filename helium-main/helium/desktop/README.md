@@ -4,7 +4,7 @@ On Windows x64, run `HeliumClient-windows-x64-setup.exe`. Setup installs Helium 
 
 If the Windows launcher exits during startup, its error dialog gives the startup log location when available. The default is `%LOCALAPPDATA%\helium-launcher\logs\desktop-startup.log`.
 
-On Apple Silicon, open `HeliumClient-macos-arm64.pkg` and follow Installer. Open **Helium Client** from Applications. The app uses an ad hoc signature. The installer has no Developer ID signature or Apple notarization.
+On Apple Silicon, open `HeliumClient-macos-arm64.pkg`; on an Intel Mac, open `HeliumClient-macos-x64.pkg`, then follow Installer. Open **Helium Client** from Applications. The app uses an ad hoc signature. The installer has no Developer ID signature or Apple notarization.
 
 On Linux x86-64, extract the complete archive and run `./HeliumClient`. If you use a portable Windows or macOS ZIP, extract it completely before opening the executable or app.
 

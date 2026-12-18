@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
         part: ${{ fromJSON(contains(github.event.head_commit.message, 'Helium-Game-Run:') && '["launcher"]' || '["game","launcher"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
@@ -108,7 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -193,7 +193,13 @@ jobs:
         run: python3 helium/desktop/verify_installer.py downloads/HeliumClient-windows-x64-setup.exe
       - name: Install and launch on macOS
         if: runner.os == 'macOS'
-        run: python3 helium/desktop/verify_installer.py downloads/HeliumClient-macos-arm64.pkg
+        run: |
+          case "$(uname -m)" in
+            arm64) pkg=downloads/HeliumClient-macos-arm64.pkg ;;
+            x86_64) pkg=downloads/HeliumClient-macos-x64.pkg ;;
+            *) echo "Unsupported macOS architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          python3 helium/desktop/verify_installer.py "$pkg"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: HeliumClient-${{ matrix.os }}

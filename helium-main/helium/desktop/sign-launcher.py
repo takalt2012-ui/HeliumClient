@@ -24,7 +24,7 @@ def build(tag, public_key, signing_key):
     ], text=True)
     digests = {name: digest for digest, name in (line.split() for line in checks.splitlines())}
     files = {}
-    for platform in ["linux-x64", "windows-x64", "macos-arm64"]:
+    for platform in ["linux-x64", "windows-x64", "macos-arm64", "macos-x64"]:
         name = f"HeliumLauncher-{platform}.gz"
         asset = metadata[name]
         if not re.fullmatch(r"[0-9a-f]{64}", digests[name]) or asset["digest"] != "sha256:" + digests[name]:

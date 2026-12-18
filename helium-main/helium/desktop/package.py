@@ -24,6 +24,7 @@ RUNTIMES = {
     ("Linux", "x86_64"): ("linux-x64.tar.xz", "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"),
     ("Windows", "amd64"): ("win-x64.zip", "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"),
     ("Darwin", "arm64"): ("darwin-arm64.tar.gz", "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"),
+    ("Darwin", "x86_64"): ("darwin-x64.tar.gz", "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272"),
 }
 
 def copy(source, dest):
@@ -181,7 +182,7 @@ def game_archive(root, temp, system, ext):
     if system == "Windows":
         for path in [root / "bin/dxcompiler.dll", *(root / "bin").glob("DXC-*.txt")]:
             copy(path, game / path.name)
-    label = {"Linux": "linux-x86_64", "Darwin": "macos-arm64", "Windows": "windows-x64"}[system]
+    label = {"Linux": "linux-x86_64", "Darwin": "macos-arm64" if platform.machine().lower() == "arm64" else "macos-x64", "Windows": "windows-x64"}[system]
     kind = "gztar" if system == "Linux" else "zip"
     return Path(shutil.make_archive(str(temp / ("helium-" + label)), kind, root_dir=temp, base_dir=game.name))
 
@@ -210,7 +211,7 @@ def windows_installer(app, temp):
                     str(ROOT / "helium/desktop/installer.iss")], check=True)
     return temp / "HeliumClient-windows-x64-setup.exe"
 
-def mac_installer(app, temp):
+def mac_installer(app, temp, arch):
     subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
     payload = temp / "payload"
     payload.mkdir()
@@ -220,7 +221,7 @@ def mac_installer(app, temp):
         plistlib.dump([{"RootRelativeBundlePath": app.name, "BundleIsRelocatable": False,
                         "BundleHasStrictIdentifier": True, "BundleIsVersionChecked": True,
                         "BundleOverwriteAction": "upgrade"}], out)
-    dest = temp / "HeliumClient-macos-arm64.pkg"
+    dest = temp / f"HeliumClient-macos-{arch}.pkg"
     subprocess.run(["pkgbuild", "--root", str(payload), "--component-plist", str(components),
                     "--identifier", "click.playhelium.client", "--version", LAUNCHER_VERSION,
                     "--install-location", "/Applications", "--ownership", "recommended", str(dest)], check=True)
@@ -242,11 +243,15 @@ def launcher_package(root, temp, label, ext):
 
 def package(native, output):
     system = platform.system()
-    suffix, _ = RUNTIMES[system, platform.machine().lower()]
+    machine = platform.machine().lower()
+    suffix, _ = RUNTIMES[system, machine]
     windows = system == "Windows"
     mac = system == "Darwin"
     ext = ".exe" if windows else ""
-    label = {"Darwin": "macos-arm64", "Windows": "windows-x64", "Linux": "linux-x64"}[system]
+    if system == "Darwin":
+        label = "macos-arm64" if machine == "arm64" else "macos-x64"
+    else:
+        label = {"Windows": "windows-x64", "Linux": "linux-x64"}[system]
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         temp = Path(scratch).resolve()
@@ -306,7 +311,7 @@ def package(native, output):
         if windows:
             artifacts.append(windows_installer(app, temp))
         if mac:
-            artifacts.append(mac_installer(app, temp))
+            artifacts.append(mac_installer(app, temp, "arm64" if machine == "arm64" else "x64"))
         for artifact in artifacts:
             artifact.replace(output / artifact.name)
             print(output / artifact.name)

@@ -40,10 +40,10 @@ jobs:
           BUILD_RUN: ${{ steps.build.outputs.id }}
         run: |
           set -euo pipefail
-          files=(HeliumLauncher-{windows-x64,linux-x64,macos-arm64}.gz HeliumClient-windows-x64-setup.exe HeliumClient-macos-arm64.pkg HeliumClient-linux-x64.tar.gz helium-windows-x64.zip helium-macos-arm64.zip helium-linux-x86_64.tar.gz)
+          files=(HeliumLauncher-{windows-x64,linux-x64,macos-arm64,macos-x64}.gz HeliumClient-windows-x64-setup.exe HeliumClient-macos-arm64.pkg HeliumClient-macos-x64.pkg HeliumClient-linux-x64.tar.gz helium-windows-x64.zip helium-macos-arm64.zip helium-macos-x64.zip helium-linux-x86_64.tar.gz)
           sha256sum "${files[@]}" > SHA256SUMS
           cat > "$RUNNER_TEMP/preview-notes.md" <<'NOTES'
-          On Windows x64, run the setup executable and open Helium Client from the Start menu. On an Apple Silicon Mac, open the installer package and launch Helium Client from Applications. On Linux x64, extract the archive and run ./HeliumClient.
+          On Windows x64, run the setup executable and open Helium Client from the Start menu. On an Apple Silicon Mac, open the arm64 installer package and launch Helium Client from Applications. On an Intel Mac, open the x64 installer package and launch Helium Client from Applications. On Linux x64, extract the archive and run ./HeliumClient.
 
           Launcher 26.4.13 keeps the Helium 26.4.9 game. Choose **Use an existing Minecraft folder** or **Paste folder path** to use an installed copy of Minecraft 26.4. Helium checks your selection and explains missing files before saving it. Wardrove preserves older skins and capes, repairs missing texture copies, and protects the library during future launcher updates.
 

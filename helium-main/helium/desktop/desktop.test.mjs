@@ -21,7 +21,7 @@ const native =
   "bin/helium-launcher-native" + (process.platform === "win32" ? ".exe" : "");
 const platform = {
   linux: "linux-x64",
-  darwin: "macos-arm64",
+  darwin: process.arch === "arm64" ? "macos-arm64" : "macos-x64",
   win32: "windows-x64",
 }[process.platform];
 function pkg(files, version = "26.4.20") {

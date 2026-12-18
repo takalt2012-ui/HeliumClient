@@ -416,6 +416,7 @@ fn a_real_installer_installs() {
             memory_mb: 2048,
             jvm_args: &[],
             player: &player,
+            demo: false,
             os,
             window: None,
             server: None,
