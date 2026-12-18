@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, windows-2025, macos-15-intel]
         part: ${{ fromJSON(contains(github.event.head_commit.message, 'Helium-Game-Run:') && '["launcher"]' || '["game","launcher"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
@@ -108,7 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, windows-2025, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
