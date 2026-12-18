@@ -2241,29 +2241,6 @@ fn download_for_owner(
     log: &dyn Fn(String),
 ) -> Result<(), PrepareFailure> {
     let mut accounts = account::Accounts::load();
-    // Cracked/offline profiles can download Mojang's public game files for offline play.
-    if accounts.local_player().is_some() {
-        log(format!(
-            "Downloading Minecraft {} from Mojang for offline play",
-            pins.version
-        ));
-        return mojang::download_http(
-            pins,
-            dir,
-            mojang_os(),
-            mojang::JOBS,
-            fetch,
-            &mojang::CANCEL,
-            log,
-        )
-        .map_err(|e| {
-            format!(
-                "\n  • Helium tried to download {} from Mojang for offline play, but: {e}",
-                pins.version
-            )
-            .into()
-        });
-    }
     // Any account that owns the game may download it (`launch`), not only the one that plays.
     let pass = account::launch(
         &account::Endpoints::live(),
@@ -2303,32 +2280,6 @@ pub fn download_version_for_owner(
     Ok(dir)
 }
 
-/// Downloads Minecraft `id` from Mojang for an offline profile, without a Microsoft owner check.
-/// Files still use Mojang's manifest, layout, sizes and SHA-1 checks. Only use this when the
-/// player is entitled to the game; it is exposed for local offline profiles.
-pub fn download_version_for_offline(
-    id: &str,
-    manifest_sha1: &str,
-    log: &dyn Fn(String),
-) -> Result<PathBuf, String> {
-    let dir = data_dir().join("minecraft");
-    let fetch = crate::downloads::install_metadata;
-    let pins = sources::Pins::for_version(id, manifest_sha1);
-    mojang::download_http(
-        &pins,
-        &dir,
-        mojang_os(),
-        mojang::JOBS,
-        &fetch,
-        &mojang::CANCEL,
-        log,
-    )
-    .map_err(|e| {
-        format!("\n  • Helium tried to download {id} from Mojang for offline play, but: {e}")
-    })?;
-    Ok(dir)
-}
-
 /// The files a Java instance needs before its command can be built, downloaded and checked.
 struct JavaFiles {
     minecraft: PathBuf,
@@ -2365,11 +2316,7 @@ fn java_files(
     if !marker.is_file() {
         let listed = crate::minecraft_versions::load()?;
         let version = listed.find(&game.minecraft)?;
-        if account::plays_as_local_profile() {
-            download_version_for_offline(&version.id, &version.sha1, log)?;
-        } else {
-            download_version_for_owner(&version.id, &version.sha1, log)?;
-        }
+        download_version_for_owner(&version.id, &version.sha1, log)?;
         fs::write(&marker, "").map_err(|e| format!("{}: {e}", marker.display()))?;
     }
     // The Java the game needs, which also runs a loader's installer.
