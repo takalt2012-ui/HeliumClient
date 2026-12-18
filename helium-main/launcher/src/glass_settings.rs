@@ -619,7 +619,9 @@ impl Launcher {
     fn glass_settings_sections(&mut self, b: Built, cx: &mut Context<Self>) -> Vec<Div> {
         let t = self.theme;
         let n = 0;
-        let account = section(2).child(self.glass_account(cx)).child(self.local_rows(cx));
+        let account = section(2)
+            .child(self.glass_account(cx))
+            .child(self.local_rows(cx));
         let updates = section(3)
             .when(std::env::var_os("HELIUM_LAUNCHER_ENTRY").is_some(),|d| d.child(self.uninstall_button(cx)))
             .child(self.update_tiles(b.horizon, b.horizon_action, b.launcher, b.launcher_action))
@@ -714,7 +716,26 @@ impl Launcher {
                     Some(b.menu_entry.into_any_element()),
                     &t,
                 ))
-            });
+            })
+            .child(div().mt(px(8.)).px(px(14.)).pt(px(8.)).pb(px(4.)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(ink::SECONDARY).child(tr("Credits")))
+            .child(index_row(
+                0,
+                tr("Primary developer"),
+                Some(div().child("gxpixamo").into_any_element()),
+                None,
+                &t,
+            ))
+            .child(index_row(
+                0,
+                tr("Testers"),
+                Some(
+                    div()
+                        .child("ƬΛKΣЯЦ_KЦП⊘𝟙ϩӠ५☻ (Linux tester, also a dev helper), 𝓕𝓢 | 𝓐𝓔𝔁𝓢𝓗𝓐𝓓𝓤・𝓨𝓣 ❤️, 𝒮𝓅𝒾𝓃𝑒𝓁𝒾𝒾, RG, 𝗥𝘁𝘅_𝘆𝘁𝟬𝟬𝟱, StormSlayzz, sord, Rishav Yadav")
+                        .into_any_element(),
+                ),
+                None,
+                &t,
+            ));
         vec![
             launcher,
             appearance,

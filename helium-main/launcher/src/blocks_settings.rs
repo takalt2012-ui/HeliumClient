@@ -116,12 +116,21 @@ impl Launcher {
             },
         };
         let desktop_controls = std::env::var_os("HELIUM_LAUNCHER_ENTRY").is_some();
-        let launcher = if desktop_controls { backend::VERSION.to_string() } else { launcher };
+        let launcher = if desktop_controls {
+            backend::VERSION.to_string()
+        } else {
+            launcher
+        };
         let launcher_action = match &self.self_update {
             _ if desktop_controls => Some(
-                button("update-desktop-settings", "Update launcher", Kind::Secondary, &t)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.launcher_check(cx)))
-                    .into_any_element(),
+                button(
+                    "update-desktop-settings",
+                    "Update launcher",
+                    Kind::Secondary,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.launcher_check(cx)))
+                .into_any_element(),
             ),
             SelfUpdate::Ready(_) => Some(
                 button("update-settings", "Update now", Kind::Secondary, &t)
@@ -306,7 +315,26 @@ impl Launcher {
                             Some(menu_entry.into_any_element()),
                             &t,
                         ))
-                    }),
+                    })
+                    .child(group("Credits", "information-circle"))
+                    .child(index_row(
+                        n + 12,
+                        tr("Primary developer"),
+                        Some(div().child("gxpixamo").into_any_element()),
+                        None,
+                        &t,
+                    ))
+                    .child(index_row(
+                        n + 12,
+                        tr("Testers"),
+                        Some(
+                            div()
+                                .child("ƬΛKΣЯЦ_KЦП⊘𝟙ϩӠ५☻ (Linux tester, also a dev helper), 𝓕𝓢 | 𝓐𝓔𝔁𝓢𝓗𝓐𝓓𝓤・𝓨𝓣 ❤️, 𝒮𝓅𝒾𝓃𝑒𝓁𝒾𝒾, RG, 𝗥𝘁𝘅_𝘆𝘁𝟬𝟬𝟱, StormSlayzz, sord, Rishav Yadav")
+                                .into_any_element(),
+                        ),
+                        None,
+                        &t,
+                    )),
             )
             .child(self.collection_section(cx))
             .children(self.agents_section(cx))
@@ -653,8 +681,8 @@ impl Launcher {
                         move |this, _: &ClickEvent, _, cx| {
                             this.set_play_mode(&uuid, offline);
                             cx.notify();
-                        }),
-                    ),
+                        },
+                    )),
                 );
             } else {
                 let uuid = uuid.clone();
