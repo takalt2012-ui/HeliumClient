@@ -1,3 +1,4 @@
+
 //! The sign-in chooser offers an installed-game profile alongside Microsoft device login.
 use super::*;
 
@@ -126,18 +127,21 @@ impl Launcher {
     }
 
     pub(super) fn trial_options(&self, cx: &mut Context<Self>) -> Div {
-        use horizon_launcher::minecraft_versions::{trial_download, TRIAL_PAGE};
+        use horizon_launcher::minecraft_versions::TRIAL_PAGE;
 
         let t = self.theme;
-        let download = button("trial-download", "Download free trial", Kind::Secondary, &t)
+        let download = button("trial-download", "Proceed with download", Kind::Secondary, &t)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                // Hand off to the browser. A pending Prepare & play must not
-                // start the full game when the player chooses the trial.
                 if this.asking_owner() {
                     this.close_owner_screen();
                     cx.notify();
                 }
-                cx.open_url(trial_download());
+
+                std::thread::spawn(|| {
+                    if let Err(error) = download_trial_client_jar() {
+                        eprintln!("Helium trial download failed: {error}");
+                    }
+                });
             }));
         let details = button("trial-details", "Trial details", Kind::Ghost, &t)
             .on_click(|_, _, cx| cx.open_url(TRIAL_PAGE));
@@ -150,7 +154,7 @@ impl Launcher {
             .child(
                 text(theme::UI)
                     .text_color(t.ink)
-                    .child(tr("Try Java Edition for about 100 minutes without buying it. Download the official Minecraft Launcher and sign in there with a free Microsoft account.")),
+                    .child(tr("Download the Minecraft 26.4 client JAR directly. The file will be saved to your Downloads folder.")),
             )
             .child(
                 div()
@@ -696,6 +700,124 @@ impl Launcher {
             )
             .child(card)
     }
+}
+
+/// Downloads the Minecraft 26.4 client JAR from Prism metadata and verifies
+/// its SHA-1 checksum before saving it in the user's Downloads folder.
+fn download_trial_client_jar() -> Result<std::path::PathBuf, String> {
+    use serde::Deserialize;
+    use sha1::{Digest, Sha1};
+    use std::fs::{self, File};
+    use std::io::{Read, Write};
+
+    #[derive(Deserialize)]
+    struct PrismVersionMeta {
+        #[serde(rename = "mainJar")]
+        main_jar: PrismMainJar,
+    }
+
+    #[derive(Deserialize)]
+    struct PrismMainJar {
+        downloads: PrismDownloads,
+    }
+
+    #[derive(Deserialize)]
+    struct PrismDownloads {
+        artifact: PrismArtifact,
+    }
+
+    #[derive(Deserialize)]
+    struct PrismArtifact {
+        url: String,
+        sha1: String,
+    }
+
+    const VERSION: &str = "26.4";
+    const METADATA_URL: &str =
+        "https://meta.prismlauncher.org/v1/net.minecraft/26.4.json";
+    const FILE_NAME: &str = "26.4-client.jar";
+
+    let metadata_response = ureq::get(METADATA_URL)
+        .call()
+        .map_err(|error| format!("Could not fetch Prism metadata: {error}"))?;
+
+    let metadata: PrismVersionMeta = metadata_response
+        .into_json()
+        .map_err(|error| format!("Could not parse Prism metadata: {error}"))?;
+
+    let artifact = metadata.main_jar.downloads.artifact;
+
+    if artifact.sha1.len() != 40
+        || !artifact.sha1.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("Prism metadata contained an invalid SHA-1 checksum".into());
+    }
+
+    let downloads = dirs::download_dir()
+        .ok_or_else(|| "Could not locate the Downloads folder".to_string())?;
+
+    fs::create_dir_all(&downloads)
+        .map_err(|error| format!("Could not create Downloads folder: {error}"))?;
+
+    let destination = downloads.join(FILE_NAME);
+    let partial = downloads.join(format!("{FILE_NAME}.part"));
+    let _ = fs::remove_file(&partial);
+
+    let result = (|| -> Result<(), String> {
+        let response = ureq::get(&artifact.url)
+            .call()
+            .map_err(|error| format!("Could not download Minecraft {VERSION}: {error}"))?;
+
+        let mut reader = response.into_reader();
+        let mut file = File::create(&partial)
+            .map_err(|error| format!("Could not create temporary JAR: {error}"))?;
+
+        let mut hasher = Sha1::new();
+        let mut buffer = [0u8; 64 * 1024];
+
+        loop {
+            let count = reader
+                .read(&mut buffer)
+                .map_err(|error| format!("Could not read downloaded JAR: {error}"))?;
+
+            if count == 0 {
+                break;
+            }
+
+            file.write_all(&buffer[..count])
+                .map_err(|error| format!("Could not write downloaded JAR: {error}"))?;
+
+            hasher.update(&buffer[..count]);
+        }
+
+        file.flush()
+            .map_err(|error| format!("Could not finish writing JAR: {error}"))?;
+
+        let actual_sha1 = format!("{:x}", hasher.finalize());
+
+        if !actual_sha1.eq_ignore_ascii_case(&artifact.sha1) {
+            return Err(format!(
+                "Minecraft JAR checksum mismatch: expected {}, got {}",
+                artifact.sha1, actual_sha1
+            ));
+        }
+
+        if destination.exists() {
+            fs::remove_file(&destination)
+                .map_err(|error| format!("Could not replace existing JAR: {error}"))?;
+        }
+
+        fs::rename(&partial, &destination)
+            .map_err(|error| format!("Could not save verified JAR: {error}"))?;
+
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+
+    result.map(|()| destination)
 }
 
 /// What the sheet shows of the sign-in.
