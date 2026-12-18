@@ -59,6 +59,7 @@ mod jar_launch;
 mod language_page;
 mod launch_page;
 mod line_edit;
+mod local_login;
 mod location_page;
 mod markdown;
 mod mcp;
@@ -77,7 +78,6 @@ mod nav_strip;
 mod new_instance;
 mod notes_cache;
 mod owner_page;
-mod local_login;
 mod packs_page;
 mod perf;
 mod picture_cache;
@@ -175,9 +175,10 @@ impl Page {
     ];
 
     fn in_top_bar() -> impl Iterator<Item = (Page, &'static str, &'static str)> {
-        Self::ALL.into_iter().filter(|(page, ..)| *page != Page::Settings)
+        Self::ALL
+            .into_iter()
+            .filter(|(page, ..)| *page != Page::Settings)
     }
-
 }
 
 /// The launcher's own update, as the footer and Settings show it.
@@ -711,8 +712,8 @@ fn main() {
             horizon_launcher::helium_features::set(&key.to_string_lossy(), &value.to_string_lossy())
         }
         Some("--helium-friend-proof") => {
-            let challenge=args.next().unwrap_or_default();
-            helium_skin::friend_proof(&challenge.to_string_lossy()).map(|name|println!("{name}"))
+            let challenge = args.next().unwrap_or_default();
+            helium_skin::friend_proof(&challenge.to_string_lossy()).map(|name| println!("{name}"))
         }
         Some("--helium-skin-account") => {
             println!("{}", helium_skin::profile());
@@ -846,18 +847,12 @@ mod tests {
     #[test]
     fn a_press_on_a_sidebar_row_opens_its_menu_or_closes_it() {
         let open = |id: &str| Some((id.to_string(), false));
-        assert_eq!(
-            super::row_menu_after_press(None, "Helium"),
-            open("Helium")
-        );
+        assert_eq!(super::row_menu_after_press(None, "Helium"), open("Helium"));
         assert_eq!(
             super::row_menu_after_press(open("Other"), "Helium"),
             open("Helium")
         );
-        assert_eq!(
-            super::row_menu_after_press(open("Helium"), "Helium"),
-            None
-        );
+        assert_eq!(super::row_menu_after_press(open("Helium"), "Helium"), None);
         // A Delete… already pressed on another row does not carry over.
         assert_eq!(
             super::row_menu_after_press(Some(("Other".into(), true)), "Helium"),

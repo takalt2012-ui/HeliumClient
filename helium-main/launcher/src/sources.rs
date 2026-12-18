@@ -479,10 +479,16 @@ pub(crate) fn fetch_manifest(
         return Ok(());
     }
     let (v, sha1) = (&pins.version, &pins.manifests[0]);
-    log(format!("Downloading the {v} version file from Mojang"));
-    let url = format!("https://piston-meta.mojang.com/v1/packages/{sha1}/{v}.json");
-    let body =
-        fetch_checked(fetch, &url, sha1).map_err(|e| format!("Mojang's {v} version file {e}"))?;
+    log(format!("Downloading the {v} version file"));
+    let url_primary = format!("https://piston-meta.mojang.com/v1/packages/{sha1}/{v}.json");
+    let url_bmcl = format!("https://bmclapi2.bangbang93.com/v1/packages/{sha1}/{v}.json");
+    let body = match fetch_checked(fetch, &url_primary, sha1) {
+        Ok(b) => b,
+        Err(e1) => match fetch_checked(fetch, &url_bmcl, sha1) {
+            Ok(b) => b,
+            Err(e2) => return Err(format!("Mojang's {v} version file: primary failed ({e1}); bmcl failed ({e2})")),
+        },
+    };
     write_file(path, &body)
 }
 
@@ -495,10 +501,34 @@ pub(crate) fn sha1_hex(data: &[u8]) -> String {
 
 /// A download checked against its sha1; the error says how it differs.
 pub(crate) fn fetch_checked(fetch: Fetch, url: &str, sha1: &str) -> Result<Vec<u8>, String> {
-    let body = fetch(url)?;
-    match sha1_hex(&body) {
-        actual if actual == sha1 => Ok(body),
-        actual => Err(format!("is not the one Helium pins (sha1 {actual})")),
+    let try_fetch = |u: &str| -> Result<Vec<u8>, String> {
+        let body = fetch(u)?;
+        match sha1_hex(&body) {
+            actual if actual == sha1 => Ok(body),
+            actual => Err(format!("is not the one Helium pins (sha1 {actual})")),
+        }
+    };
+    match try_fetch(url) {
+        Ok(b) => Ok(b),
+        Err(e1) => {
+            // BMCL fallbacks for common Mojang hosts
+            let alt = if let Some(rest) = url.strip_prefix("https://piston-meta.mojang.com/") {
+                Some(format!("https://bmclapi2.bangbang93.com/{}", rest))
+            } else if let Some(rest) = url.strip_prefix("https://resources.download.minecraft.net/") {
+                Some(format!("https://bmclapi2.bangbang93.com/assets/{}", rest))
+            } else if let Some(rest) = url.strip_prefix("https://libraries.minecraft.net/") {
+                Some(format!("https://bmclapi2.bangbang93.com/maven/{}", rest))
+            } else {
+                None
+            };
+            if let Some(a) = alt {
+                match try_fetch(&a) {
+                    Ok(b) => return Ok(b),
+                    Err(e2) => return Err(format!("{e1}; bmcl fallback failed: {e2}")),
+                }
+            }
+            Err(e1)
+        }
     }
 }
 

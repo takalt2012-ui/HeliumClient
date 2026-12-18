@@ -6,7 +6,10 @@ impl Launcher {
     /// The chip's two lines: the name that plays, and how.
     pub(super) fn who_plays(&self) -> (String, &'static str) {
         match self.accounts.playing() {
-            Some(a) if self.accounts.local_player().is_some() || self.accounts.offline_account().is_some() => {
+            Some(a)
+                if self.accounts.local_player().is_some()
+                    || self.accounts.offline_account().is_some() =>
+            {
                 (a.name.clone(), tr("Offline play"))
             }
             Some(a) => (a.name.clone(), tr("Microsoft account")),
@@ -39,7 +42,11 @@ impl Launcher {
             .accounts
             .iter()
             .map(|a| (a.uuid.clone(), a.name.clone(), tr("Microsoft")))
-            .chain(self.accounts.local_profiles().map(|a| (a.uuid.clone(), a.name.clone(), tr("Offline"))))
+            .chain(
+                self.accounts
+                    .local_profiles()
+                    .map(|a| (a.uuid.clone(), a.name.clone(), tr("Offline"))),
+            )
             .collect()
     }
 

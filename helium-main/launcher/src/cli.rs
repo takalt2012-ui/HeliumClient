@@ -251,6 +251,8 @@ enum InstanceCmd {
         #[arg(long)]
         old: bool,
     },
+    /// Download a Java instance's Minecraft files and Java from Mojang for offline play
+    Install { instance: String },
     /// A Java instance's Java: its own Java home or the automatic pick, memory and JVM arguments
     Java {
         instance: String,
@@ -1998,7 +2000,8 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
     };
     match action {
         AccountCmd::Local { name } => {
-            let existing = accounts.local_profiles()
+            let existing = accounts
+                .local_profiles()
                 .find(|a| a.name.eq_ignore_ascii_case(name.trim()))
                 .map(|a| a.uuid.clone());
             if let Some(id) = existing {
@@ -2030,10 +2033,16 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                     "owner": accounts.has_owner(account::store()),
                 }));
             } else if accounts.accounts.is_empty() && accounts.local_profiles().next().is_none() {
-                println!("Use helium-launcher account sign-in or helium-launcher account local NAME.");
+                println!(
+                    "Use helium-launcher account sign-in or helium-launcher account local NAME."
+                );
             } else {
                 for a in accounts.local_profiles() {
-                    let mark = if accounts.selected.as_ref() == Some(&a.uuid) { "*" } else { " " };
+                    let mark = if accounts.selected.as_ref() == Some(&a.uuid) {
+                        "*"
+                    } else {
+                        " "
+                    };
                     println!("{mark} {}  {}  Offline", a.name, a.uuid);
                 }
                 for a in &accounts.accounts {
@@ -2998,6 +3007,21 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                     println!("{}  {date}  {:?}", v.id, v.kind);
                 }
             }
+        }
+        InstanceCmd::Install { instance } => {
+            let found = instances::find(&instance)?;
+            if found.java.is_none() {
+                return Err(format!(
+                    "{instance} is a Helium instance: only Java instances download Minecraft."
+                ));
+            }
+            backend::install_java_game(&found, &|line| eprintln!("{line}"))?;
+            if as_json {
+                json(serde_json::json!({"instance": found.id, "installed": true}));
+            } else {
+                println!("{}'s Minecraft is installed.", found.name);
+            }
+            return Ok(());
         }
         InstanceCmd::Java {
             instance,

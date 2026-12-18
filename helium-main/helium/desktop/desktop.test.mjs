@@ -161,3 +161,77 @@ test("appearance directory binds publication to a verified player and sends only
   );
   assert.equal(validLook(Buffer.alloc(33000)), false);
 });
+
+test("appearance directory publishes offline looks under their offline UUID without asking Mojang", async (t) => {
+  const look = Buffer.alloc(1 + 64 * 64 * 4);
+  look[0] = 1;
+  look[17] = 42;
+  let verifyCalls = 0;
+  const handle = appearanceService(async () => {
+    verifyCalls++;
+    throw new Error("offline publication must not ask Mojang");
+  });
+  const server = createServer((req, res) => void handle(req, res, "client"));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const challenge = await (
+    await fetch(origin + "/wardrove/challenge", { method: "POST" })
+  ).text();
+  const put = () =>
+    fetch(origin + "/wardrove/offline/look", {
+      method: "PUT",
+      headers: {
+        "x-helium-challenge": challenge,
+        "x-helium-player": "Offline_Player",
+      },
+      body: look,
+    });
+  const offlineUuid = "4a62092611e93917998bc4551e3de872";
+  assert.equal((await put()).status, 204);
+  assert.equal(verifyCalls, 0);
+  assert.equal((await put()).status, 403);
+  const result = Buffer.from(
+    await (
+      await fetch(origin + "/wardrove/nearby/" + offlineUuid)
+    ).arrayBuffer(),
+  );
+  assert.equal(result.subarray(0, 16).toString("hex"), offlineUuid);
+  assert.equal(result.readUInt16BE(16), look.length);
+  assert.deepEqual(result.subarray(18), look);
+  assert.equal(
+    (
+      await (
+        await fetch(origin + "/wardrove/nearby/" + "b".repeat(32))
+      ).arrayBuffer()
+    ).byteLength,
+    0,
+  );
+  const verifiedChallenge = await (
+    await fetch(origin + "/wardrove/challenge", { method: "POST" })
+  ).text();
+  assert.equal(
+    (
+      await fetch(origin + "/wardrove/look", {
+        method: "PUT",
+        headers: {
+          "x-helium-challenge": verifiedChallenge,
+          "x-helium-player": "Notch",
+        },
+        body: look,
+      })
+    ).status,
+    403,
+  );
+  assert.equal(verifyCalls, 1);
+  assert.equal(
+    (
+      await (
+        await fetch(
+          origin + "/wardrove/nearby/" + "b50ad385829d3141a2167e7d7539ba7f",
+        )
+      ).arrayBuffer()
+    ).byteLength,
+    0,
+  );
+});

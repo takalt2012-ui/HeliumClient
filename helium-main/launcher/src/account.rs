@@ -540,6 +540,18 @@ pub struct Secrets {
     #[serde(default = "owned_at_sign_in")]
     owns: bool,
 }
+
+impl Secrets {
+    pub fn owns_game(&self) -> bool {
+        self.owns
+    }
+    pub fn xuid(&self) -> &str {
+        self.xuid.as_deref().unwrap_or("")
+    }
+    pub fn minecraft_token_clone(&self) -> String {
+        self.minecraft_token.clone()
+    }
+}
 fn owned_at_sign_in() -> bool {
     true
 }
@@ -2598,6 +2610,11 @@ fn account_sessions_until(
         "HORIZON_ACCOUNT_SESSIONS",
         serde_json::Value::from(list).to_string(),
     )]
+}
+
+/// Whether the selected account is a local offline profile with no Microsoft sign-in.
+pub fn plays_as_local_profile() -> bool {
+    Accounts::load().local_player().is_some()
 }
 
 /// The Java player for installed files. Microsoft sessions pass the owner gate itself

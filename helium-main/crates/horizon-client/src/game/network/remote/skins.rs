@@ -201,8 +201,10 @@ impl Game<'_> {
             return;
         };
         if !replay && r.external_server && !r.wardrove_sent {
-            r.directory
-                .tick(r.level_players.values().copied(), r.profile, identity);
+            let own = r.profile;
+            let name = r.profile_name.clone();
+            let nearby: Vec<_> = r.level_players.values().copied().collect();
+            r.directory.tick(nearby.into_iter(), own, &name, identity);
         }
         if !replay && !r.wardrove_hello {
             r.wardrove_hello = true;

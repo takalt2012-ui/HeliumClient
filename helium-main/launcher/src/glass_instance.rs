@@ -1044,7 +1044,8 @@ impl Launcher {
         };
         let pin = d.pin.clone();
         let open = self.version_menu;
-        let (builds, others): (Vec<_>, Vec<_>) = self.horizon_choices()
+        let (builds, others): (Vec<_>, Vec<_>) = self
+            .horizon_choices()
             .into_iter()
             .partition(|tag| backend::is_game_tag(tag));
         let name = |tag: &str| self.version_label(tag);

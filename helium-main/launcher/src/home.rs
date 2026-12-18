@@ -174,7 +174,10 @@ impl Launcher {
         }
         // Players who answered the first-run question before the ping existed read about it
         // once here.
-        if horizon_telemetry::endpoint().is_some() && !self.settings.ping_notice_seen && !self.collection.consent.needs_asking() {
+        if horizon_telemetry::endpoint().is_some()
+            && !self.settings.ping_notice_seen
+            && !self.collection.consent.needs_asking()
+        {
             hero = hero.child(
                 crate::plate::plate(&n)
                     .flex()

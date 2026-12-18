@@ -55,37 +55,52 @@ fn read(response: ureq::Response, limit: usize) -> Result<Vec<u8>, ()> {
     }
     Ok(output)
 }
-fn transfer(ids: &[u128], session: Option<Arc<auth::AuthSession>>) -> ResultBatch {
-    let origin = origin().ok_or(())?;
+#[derive(Clone)]
+enum Publish {
+    Verified(Arc<auth::AuthSession>),
+    Offline(String),
+}
+fn publish_look(agent: &ureq::Agent, origin: &str, publish: &Publish, bytes: &[u8]) -> bool {
+    let response = match agent.post(&format!("{origin}/wardrove/challenge")).call() {
+        Ok(response) => response,
+        Err(_) => return false,
+    };
+    let Ok(challenge) =
+        read(response, 38).and_then(|bytes| String::from_utf8(bytes).map_err(|_| ()))
+    else {
+        return false;
+    };
+    if !challenge
+        .strip_prefix("helook")
+        .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return false;
+    }
+    let (path, name) = match publish {
+        Publish::Verified(account) => {
+            if auth::join_server(account, &challenge).is_err() {
+                return false;
+            }
+            ("/wardrove/look", account.name.as_str())
+        }
+        Publish::Offline(name) => ("/wardrove/offline/look", name.as_str()),
+    };
+    agent
+        .put(&format!("{origin}{path}"))
+        .set("X-Helium-Player", name)
+        .set("X-Helium-Challenge", &challenge)
+        .send_bytes(bytes)
+        .is_ok()
+}
+fn transfer_at(origin: &str, ids: &[u128], publish: Option<Publish>) -> ResultBatch {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(6))
         .build();
-    let mut published = false;
-    if let Some(account) = session {
+    let published = publish.is_some_and(|publish| {
         let bytes = wardrove::outfit();
-        if wardrove::valid(&bytes) {
-            let response = agent
-                .post(&format!("{origin}/wardrove/challenge"))
-                .call()
-                .map_err(|_| ())?;
-            let challenge = String::from_utf8(read(response, 38)?).map_err(|_| ())?;
-            if !challenge
-                .strip_prefix("helook")
-                .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-            {
-                return Err(());
-            }
-            if auth::join_server(&account, &challenge).is_ok() {
-                published = agent
-                    .put(&format!("{origin}/wardrove/look"))
-                    .set("X-Helium-Player", &account.name)
-                    .set("X-Helium-Challenge", &challenge)
-                    .send_bytes(&bytes)
-                    .is_ok();
-            }
-        }
-    }
+        wardrove::valid(&bytes) && publish_look(&agent, origin, &publish, &bytes)
+    });
     let mut looks = Vec::new();
     if !ids.is_empty() {
         let list = ids
@@ -119,11 +134,16 @@ fn transfer(ids: &[u128], session: Option<Arc<auth::AuthSession>>) -> ResultBatc
     }
     Ok((looks, published))
 }
+fn transfer(ids: &[u128], publish: Option<Publish>) -> ResultBatch {
+    let origin = origin().ok_or(())?;
+    transfer_at(&origin, ids, publish)
+}
 impl Directory {
     pub fn tick(
         &mut self,
         nearby: impl Iterator<Item = u128>,
         own: u128,
+        name: &str,
         session: Option<Arc<auth::AuthSession>>,
     ) {
         let now = Instant::now();
@@ -160,11 +180,19 @@ impl Directory {
             self.cursor = start + 16;
             ids.truncate(16);
         }
-        let publish = session.filter(|_| {
-            self.publish_after.is_none_or(|t| t <= now)
-                && (crate::skins::offline_skin().is_some()
-                    || crate::skins::offline_cape().is_some())
-        });
+        let publish = if self.publish_after.is_none_or(|t| t <= now)
+            && (crate::skins::offline_skin().is_some() || crate::skins::offline_cape().is_some())
+        {
+            match session {
+                Some(session) => Some(Publish::Verified(session)),
+                None if !name.is_empty() && own == horizon_protocol::crypto::offline_uuid(name) => {
+                    Some(Publish::Offline(name.to_owned()))
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         if ids.is_empty() && publish.is_none() {
             return;
         }
@@ -179,5 +207,83 @@ impl Directory {
         {
             self.request = Some(Request { ids, result });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    fn read_request(stream: &mut TcpStream) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut buf = [0u8; 4096];
+        let head_end = loop {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0);
+            data.extend_from_slice(&buf[..n]);
+            if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                break at + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&data[..head_end]).to_ascii_lowercase();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .map_or(0, |value| value.trim().parse::<usize>().unwrap());
+        while data.len() < head_end + length {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0);
+            data.extend_from_slice(&buf[..n]);
+        }
+        data.truncate(head_end + length);
+        data
+    }
+
+    #[test]
+    fn offline_look_uses_the_challenge_bound_offline_endpoint() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for i in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                let (status, body): (&str, &[u8]) = if i == 0 {
+                    ("200 OK", b"helook0123456789abcdef0123456789abcdef")
+                } else {
+                    tx.send(request).unwrap();
+                    ("204 No Content", b"")
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+        let mut look = vec![0u8; 1 + wardrove::SKIN];
+        look[0] = 1;
+        look[17] = 42;
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(Duration::from_secs(6))
+            .build();
+        assert!(publish_look(
+            &agent,
+            &origin,
+            &Publish::Offline("Offline_Player".into()),
+            &look,
+        ));
+        let request = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let head_end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+        assert!(head.starts_with("put /wardrove/offline/look http/1.1\r\n"));
+        assert!(head.contains("x-helium-player: offline_player\r\n"));
+        assert!(head.contains("x-helium-challenge: helook0123456789abcdef0123456789abcdef\r\n"));
+        assert_eq!(&request[head_end..], look);
     }
 }
