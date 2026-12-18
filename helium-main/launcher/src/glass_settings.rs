@@ -717,7 +717,7 @@ impl Launcher {
                     &t,
                 ))
             })
-            .child(div().mt(px(8.)).px(px(14.)).pt(px(8.)).pb(px(4.)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(ink::SECONDARY).child(tr("Credits")))
+            .child(div().mt(px(8.)).px(px(14.)).pt(px(8.)).pb(px(4.)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(ink::BODY).child(tr("Credits")))
             .child(index_row(
                 0,
                 tr("Primary developer"),
