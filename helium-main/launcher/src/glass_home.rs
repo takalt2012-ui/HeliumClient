@@ -1136,11 +1136,13 @@ impl Launcher {
                             false,
                             &t,
                         )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.home_menu = HomeMenu::None;
-                            this.go(Page::Wardrove);
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.home_menu = HomeMenu::None;
+                                this.go(Page::Wardrove);
+                                cx.notify();
+                            },
+                        )),
                     );
                     for (id, label, detail, arg) in [
                         (

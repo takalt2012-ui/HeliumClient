@@ -2228,6 +2228,29 @@ fn download_for_owner(
     log: &dyn Fn(String),
 ) -> Result<(), PrepareFailure> {
     let mut accounts = account::Accounts::load();
+    // Cracked/offline profiles can download Mojang's public game files for offline play.
+    if accounts.local_player().is_some() {
+        log(format!(
+            "Downloading Minecraft {} from Mojang for offline play",
+            pins.version
+        ));
+        return mojang::download_http(
+            pins,
+            dir,
+            mojang_os(),
+            mojang::JOBS,
+            fetch,
+            &mojang::CANCEL,
+            log,
+        )
+        .map_err(|e| {
+            format!(
+                "\n  • Helium tried to download {} from Mojang for offline play, but: {e}",
+                pins.version
+            )
+            .into()
+        });
+    }
     // Any account that owns the game may download it (`launch`), not only the one that plays.
     let pass = account::launch(
         &account::Endpoints::live(),
@@ -2241,6 +2264,14 @@ fn download_for_owner(
     let setup = setup_player(&accounts, &pass).map(|player| (player, pins.version.clone()));
     download_for(pins, dir, pass, !accounts.accounts.is_empty(), fetch, log)
         .map_err(|message| PrepareFailure { message, setup })
+}
+
+fn mojang_os() -> &'static str {
+    match sources::Os::current() {
+        sources::Os::Linux => "linux",
+        sources::Os::MacOs => "osx",
+        sources::Os::Windows => "windows",
+    }
 }
 
 /// Downloads Minecraft `id` (any version on Mojang's list, its version file's sha1 from it) into
@@ -2259,23 +2290,54 @@ pub fn download_version_for_owner(
     Ok(dir)
 }
 
-/// The command that starts a Java instance's Minecraft, for an account that owns the game: its
-/// version downloaded from Mojang the first time (then it starts offline too), the Java it needs
-/// (the instance's own, else one found here, else Mojang's, downloaded), and the game in the
-/// instance's folder. The caller wraps it (`launch::wrap`) and never logs it: it holds the token.
-/// A Java instance's game, ready to start; `server` (`host[:port]`) is joined once it has.
-pub fn java_game(
-    instance: &crate::instances::Instance,
-    server: Option<&str>,
+/// Downloads Minecraft `id` from Mojang for an offline profile, without a Microsoft owner check.
+/// Files still use Mojang's manifest, layout, sizes and SHA-1 checks. Only use this when the
+/// player is entitled to the game; it is exposed for local offline profiles.
+pub fn download_version_for_offline(
+    id: &str,
+    manifest_sha1: &str,
     log: &dyn Fn(String),
-) -> Result<Command, String> {
+) -> Result<PathBuf, String> {
+    let dir = data_dir().join("minecraft");
+    let fetch = crate::downloads::install_metadata;
+    let pins = sources::Pins::for_version(id, manifest_sha1);
+    mojang::download_http(
+        &pins,
+        &dir,
+        mojang_os(),
+        mojang::JOBS,
+        &fetch,
+        &mojang::CANCEL,
+        log,
+    )
+    .map_err(|e| {
+        format!("\n  • Helium tried to download {id} from Mojang for offline play, but: {e}")
+    })?;
+    Ok(dir)
+}
+
+/// The files a Java instance needs before its command can be built, downloaded and checked.
+struct JavaFiles {
+    minecraft: PathBuf,
+    natives: PathBuf,
+    runtime: crate::java::Runtime,
+    version: serde_json::Value,
+    jvm_args: Vec<String>,
+}
+
+/// Ensures a Java instance's Minecraft version, loader and Java are installed and returns the
+/// resolved launch files. A local offline profile downloads from Mojang without an owner check;
+/// every other profile keeps the existing Microsoft ownership gate.
+fn java_files(
+    instance: &crate::instances::Instance,
+    log: &dyn Fn(String),
+) -> Result<JavaFiles, String> {
     let game = instance.java.as_ref().ok_or_else(|| {
         format!(
             "{} plays Helium, not Minecraft: Java Edition",
             instance.name
         )
     })?;
-    let player = account::java_player()?;
     let minecraft = data_dir().join("minecraft");
     let id = mojang::relative(&game.minecraft)?;
     let natives = minecraft.join("natives").join(&id);
@@ -2290,7 +2352,11 @@ pub fn java_game(
     if !marker.is_file() {
         let listed = crate::minecraft_versions::load()?;
         let version = listed.find(&game.minecraft)?;
-        download_version_for_owner(&version.id, &version.sha1, log)?;
+        if account::plays_as_local_profile() {
+            download_version_for_offline(&version.id, &version.sha1, log)?;
+        } else {
+            download_version_for_owner(&version.id, &version.sha1, log)?;
+        }
         fs::write(&marker, "").map_err(|e| format!("{}: {e}", marker.display()))?;
     }
     // The Java the game needs, which also runs a loader's installer.
@@ -2349,21 +2415,121 @@ pub fn java_game(
             &[("error", &error)],
         ));
     }
+    Ok(JavaFiles {
+        minecraft,
+        natives,
+        runtime,
+        version,
+        jvm_args,
+    })
+}
+
+/// Installs a Java instance's game files, Java and loader without starting the game.
+pub fn install_java_game(
+    instance: &crate::instances::Instance,
+    log: &dyn Fn(String),
+) -> Result<(), String> {
+    java_files(instance, log).map(|_| ())
+}
+
+/// The command that starts a Java instance's Minecraft, for the selected account (including a
+/// local offline profile): its version downloaded from Mojang the first time (then it starts
+/// offline too), the Java it needs (the instance's own, else one found here, else Mojang's,
+/// downloaded), and the game in the instance's folder. The caller wraps it (`launch::wrap`) and
+/// never logs it: it holds the token. A Java instance's game, ready to start; `server`
+/// (`host[:port]`) is joined once it has.
+pub fn java_game(
+    instance: &crate::instances::Instance,
+    server: Option<&str>,
+    log: &dyn Fn(String),
+) -> Result<Command, String> {
+    let files = java_files(instance, log)?;
+    let game = instance.java.as_ref().ok_or_else(|| {
+        format!(
+            "{} plays Helium, not Minecraft: Java Edition",
+            instance.name
+        )
+    })?;
+    let mut accounts = account::Accounts::load();
+let player = if let Some(local) = accounts.local_player().or_else(|| accounts.offline_account()) {
+        crate::java_launch::Player {
+            name: local.name.clone(),
+            uuid: local.uuid.clone(),
+            token: "0".into(),
+            xuid: String::new(),
+        }
+    } else {
+        let pass = account::launch(
+            &account::Endpoints::live(),
+            account::client_id().as_deref(),
+            account::store(),
+            &mut accounts,
+        )
+        .map_err(|e| e.to_string())?;
+        if accounts.local_player().is_none() {
+            let _ = accounts.save_renewed();
+        }
+        if let Some((acc, secrets)) = pass.session.clone().or_else(|| pass.owner.clone()) {
+            let token = secrets.minecraft_token_clone();
+            if secrets.owns_game() {
+                crate::java_launch::Player {
+                    name: acc.name,
+                    uuid: acc.uuid,
+                    token,
+                    xuid: secrets.xuid().to_string(),
+                }
+            } else {
+                crate::java_launch::Player {
+                    name: acc.name,
+                    uuid: acc.uuid,token,
+                        xuid: secrets.xuid().to_string(),
+                    },
+                    false,
+                )
+            } else {
+                (
+                    crate::java_launch::Player {
+                        name: acc.name,
+                        uuid: acc.uuid,
+                        token: "0".into(),
+                        xuid: String::new(),
+                    },
+                    true,
+                )
+            }
+        } else {
+            let acc = accounts.selected().cloned();
+            if let Some(a) = acc {
+                (
+                    crate::java_launch::Player {
+                        name: a.name,
+                        uuid: a.uuid,
+                        token: "0".into(),
+                        xuid: String::new(),
+                    },
+                    true,
+                )
+            } else {
+                return Err("Sign in with a Microsoft account that owns Minecraft: Java Edition, or create a local profile to play in demo.".into());
+            }
+        }
+    };
     crate::java_launch::command(
-        &version,
+        &files.version,
         &crate::java_launch::Launch {
-            minecraft: &minecraft,
+            minecraft: &files.minecraft,
             game_dir: &instance.home,
-            natives: &natives,
-            java: &runtime.java(),
+            natives: &files.natives,
+            java: &files.runtime.java(),
             memory_mb: game
                 .memory_mb
                 .unwrap_or(crate::instances::DEFAULT_MEMORY_MB),
-            jvm_args: &jvm_args,
+            jvm_args: &files.jvm_args,
             player: &player,
             os: crate::java_launch::os_name(),
             window: game.window,
             server,
+            demo,
         },
     )
 }
@@ -2388,14 +2554,10 @@ fn download_for(
             log(format!(
                 "{name} owns Minecraft: downloading {v} from Mojang"
             ));
-            let os = match sources::Os::current() {
-                sources::Os::Linux => "linux",
-                sources::Os::MacOs => "osx",
-                sources::Os::Windows => "windows",
-            };
-            mojang::download_http(pins, dir, os, mojang::JOBS, fetch, &mojang::CANCEL, log).map_err(|e| {
-                format!("\n  • Helium tried to download {v} from Mojang for {name}, but: {e}")
-            })
+            let os = mojang_os();
+            mojang::download_http(pins, dir, os, mojang::JOBS, fetch, &mojang::CANCEL, log).map_err(
+                |e| format!("\n  • Helium tried to download {v} from Mojang for {name}, but: {e}"),
+            )
         }
         // An owner by its last answer, who can't be asked now.
         Ok(pass) => Err(format!(

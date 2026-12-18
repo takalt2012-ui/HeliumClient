@@ -429,6 +429,16 @@ The versions of Minecraft: Java Edition a Java instance can play, the newest fir
 
 MCP: `instance_versions`.
 
+## `horizon-launcher instance install`
+
+Download a Java instance's Minecraft files and Java from Mojang for offline play.
+
+    horizon-launcher instance install <INSTANCE>
+
+- `INSTANCE`
+
+MCP: `instance_install`.
+
 ## `horizon-launcher instance java`
 
 A Java instance's Java: its own Java home or the automatic pick, memory and JVM arguments.

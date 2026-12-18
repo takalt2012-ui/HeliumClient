@@ -129,7 +129,7 @@ impl Launcher {
         let no_install = self.settings.minecraft_dir.is_none();
         let resources_value = match first {
             _ if self.preparing => tr("Preparing…").to_string(),
-            _ if !prepared && self.accounts.local_player().is_some() => tr("Helium can use installed files or set up Minecraft after sign-in.").into(),
+            _ if !prepared && self.accounts.local_player().is_some() => tr("Helium can download Minecraft from Mojang for offline play, or reuse installed files.").into(),
             Some(true) if no_install => trf(
                 "Not prepared. Play downloads Minecraft {version} from Mojang for your account and prepares it.",
                 &[("version", &version)],

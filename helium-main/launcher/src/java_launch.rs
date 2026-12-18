@@ -45,7 +45,7 @@ pub struct Launch<'a> {
     /// `osx`, `linux` or `windows`, as version files name systems.
     pub os: &'a str,
     /// The window's size (`--width`, `--height`); none: the game's own 854×480.
-    pub window: Option<(u32, u32)>,
+pub window: Option<(u32, u32)>,
     /// A server to join once the game has started: `host` or `host:port`.
     pub server: Option<&'a str>,
 }
@@ -77,8 +77,7 @@ fn host_and_port(address: &str) -> (&str, u16) {
     }
 }
 
-/// Whether one of `args`' rules asks for `feature`.
-fn mentions(args: &Value, feature: &str) -> bool {
+/// Whether one of `args`' rules asks for `feature`.fn mentions(args: &Value, feature: &str) -> bool {
     args.as_array().into_iter().flatten().any(|a| {
         a["rules"]
             .as_array()

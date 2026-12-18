@@ -65,7 +65,10 @@ impl Launcher {
     /// update came out the same day, [`horizon_launcher::nightly::same_day_time`]), for any screen
     /// that names it; the tag itself otherwise.
     pub(crate) fn version_name(&self, tag: &str) -> String {
-        if let Some(version) = tag.strip_prefix("helium-").filter(|_| backend::is_game_tag(tag)) {
+        if let Some(version) = tag
+            .strip_prefix("helium-")
+            .filter(|_| backend::is_game_tag(tag))
+        {
             return format!("Helium {version}");
         }
         match horizon_launcher::nightly::published(tag) {

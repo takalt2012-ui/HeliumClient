@@ -256,7 +256,12 @@ impl Render for Launcher {
                             line_edit::ALTGR_IS_CTRL_ALT,
                         )
                 };
-                if !this.local_login.open && this.theme.glass && command && !k.modifiers.shift && k.key == "k" {
+                if !this.local_login.open
+                    && this.theme.glass
+                    && command
+                    && !k.modifiers.shift
+                    && k.key == "k"
+                {
                     this.palette_toggle(window, cx);
                     cx.stop_propagation();
                     cx.notify();

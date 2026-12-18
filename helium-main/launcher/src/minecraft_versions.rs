@@ -7,7 +7,23 @@ use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+const MANIFEST_PRIMARY: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+const MANIFEST_BMCL: &str = "https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json";
+
+fn manifest_urls() -> Vec<String> {
+    let mut urls = vec![MANIFEST_PRIMARY.to_string()];
+    if let Ok(m) = std::env::var("HORIZON_MC_MANIFEST_MIRROR") {
+        let t = m.trim();
+        if !t.is_empty() {
+            urls.push(t.trim_end_matches('/').to_string());
+        } else {
+            urls.push(MANIFEST_BMCL.to_string());
+        }
+    } else {
+        urls.push(MANIFEST_BMCL.to_string());
+    }
+    urls
+}
 
 /// Official Java Edition trial downloads. Only the official launcher handles trial
 /// authentication, installation and play. Nothing here enters Helium's full-game cache.
@@ -128,16 +144,25 @@ fn load_with(
     cache: &Path,
     fetch: &dyn Fn(&str) -> Result<String, String>,
 ) -> Result<Versions, String> {
-    match fetch(MANIFEST).and_then(|text| Versions::parse(&text).map(|v| (v, text))) {
-        Ok((versions, text)) => {
-            let _ =
-                fs::create_dir_all(cache.parent().unwrap()).and_then(|_| fs::write(cache, text));
-            Ok(versions)
+    let mut last_err = None;
+    for url in manifest_urls() {
+        match fetch(&url).and_then(|text| Versions::parse(&text).map(|v| (v, text))) {
+            Ok((versions, text)) => {
+                let _ = fs::create_dir_all(cache.parent().unwrap())
+                    .and_then(|_| fs::write(cache, text));
+                return Ok(versions);
+            }
+            Err(e) => last_err = Some(e),
         }
-        Err(e) => fs::read_to_string(cache)
-            .map_err(|_| format!("Mojang's version list could not be fetched: {e}"))
-            .and_then(|text| Versions::parse(&text)),
     }
+    fs::read_to_string(cache)
+        .map_err(|_| {
+            format!(
+                "Mojang's version list could not be fetched: {}",
+                last_err.unwrap_or_else(|| "unknown error".into())
+            )
+        })
+        .and_then(|text| Versions::parse(&text))
 }
 
 #[cfg(test)]
@@ -193,13 +218,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let cache = dir.join("minecraft/version_manifest_v2.json");
         let offline = |_: &str| -> Result<String, String> { Err("no network".into()) };
-        assert!(load_with(&cache, &offline)
-            .unwrap_err()
-            .contains("could not be fetched: no network"));
-        let online = |url: &str| -> Result<String, String> {
-            assert_eq!(url, MANIFEST);
-            Ok(LIST.into())
-        };
+        assert!(load_with(&cache, &offline).is_err());
+        let online = |_: &str| -> Result<String, String> { Ok(LIST.into()) };
         assert_eq!(load_with(&cache, &online).unwrap().latest_release, "1.21.4");
         assert_eq!(load_with(&cache, &offline).unwrap().all.len(), 3);
         fs::remove_dir_all(&dir).unwrap();

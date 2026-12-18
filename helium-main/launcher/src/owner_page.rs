@@ -99,7 +99,7 @@ impl Launcher {
         (
             tr("Choose how to play").into(),
             tr("Sign in with Microsoft to download Minecraft and join authenticated servers.").into(),
-            tr("Or create an offline account. Helium can reuse installed files or ask you to sign in for the first download.").into(),
+            tr("Or create an offline account. Helium can reuse installed files or download Minecraft from Mojang for offline play.").into(),
         )
     }
 
