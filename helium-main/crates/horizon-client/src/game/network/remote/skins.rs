@@ -213,8 +213,16 @@ impl Game<'_> {
             let own = r.profile;
             let name = r.profile_name.clone();
             let nearby: Vec<_> = r.level_players.values().copied().collect();
-            r.directory
-                .tick(nearby.into_iter(), own, &name, identity, visible);
+            // The badge is for the player list, which holds everyone on the server.
+            let listed: Vec<_> = r.listed.iter().copied().collect();
+            r.directory.tick(
+                nearby.into_iter(),
+                listed.into_iter(),
+                own,
+                &name,
+                identity,
+                visible,
+            );
         }
         if !replay && !r.wardrove_hello {
             r.wardrove_hello = true;

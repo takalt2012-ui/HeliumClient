@@ -162,13 +162,15 @@ test("opting out removes a presence-only record and keeps the textures of a look
   assert.deepEqual(await s.present([dressed]), [dressed]);
 });
 
-test("present lists only ids that were asked for, at most 16, as hex", async () => {
+test("present lists only ids that were asked for, at most 64, as hex", async () => {
   const s = setup();
   await s.put("/wardrove/offline/look", "Local_1", Buffer.alloc(0));
-  const ids = Array.from({ length: 17 }, (_, i) => String(i).padStart(32, "0"));
+  const ids = Array.from({ length: 65 }, (_, i) => String(i).padStart(32, "0"));
   assert.equal((await s.call("GET", "/wardrove/present/" + ids.join(","))).status, 400);
   assert.equal((await s.call("GET", "/wardrove/present/not-hex")).status, 400);
   assert.deepEqual(await s.present([offlineId("Local_1"), offlineId("Local_2")]), [offlineId("Local_1")]);
+  const sixtyFour = Array.from({ length: 64 }, (_, i) => String(i + 1).padStart(32, "0"));
+  assert.equal((await s.call("GET", "/wardrove/present/" + sixtyFour.join(","))).status, 200);
 });
 
 test("records expire", async (t) => {

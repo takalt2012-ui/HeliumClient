@@ -19,6 +19,8 @@ struct Batch {
 type ResultBatch = Result<Batch, ()>;
 struct Request {
     ids: Vec<u128>,
+    /// Everyone asked about for presence: the nearby players and the whole player list.
+    seen: Vec<u128>,
     visible: bool,
     result: mpsc::Receiver<ResultBatch>,
 }
@@ -28,6 +30,7 @@ pub struct Directory {
     after: Option<Instant>,
     publish_after: Option<Instant>,
     cursor: usize,
+    seen_cursor: usize,
     /// Whether the directory last accepted us as visible (so that hiding withdraws us at once).
     announced: bool,
     pub looks: HashMap<u128, Look>,
@@ -129,7 +132,13 @@ fn publish_look(
         .send_bytes(bytes)
         .is_ok()
 }
-fn transfer_at(origin: &str, ids: &[u128], publish: Option<Publish>, visible: bool) -> ResultBatch {
+fn transfer_at(
+    origin: &str,
+    ids: &[u128],
+    seen: &[u128],
+    publish: Option<Publish>,
+    visible: bool,
+) -> ResultBatch {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(6))
@@ -175,10 +184,10 @@ fn transfer_at(origin: &str, ids: &[u128], publish: Option<Publish>, visible: bo
         }
     }
     // Presence is best effort: a directory that does not know it yet only shows no marks.
-    let present = if ids.is_empty() {
+    let present = if seen.is_empty() {
         Vec::new()
     } else {
-        let list = ids
+        let list = seen
             .iter()
             .map(|id| format!("{id:032x}"))
             .collect::<Vec<_>>()
@@ -187,8 +196,8 @@ fn transfer_at(origin: &str, ids: &[u128], publish: Option<Publish>, visible: bo
             .get(&format!("{origin}/wardrove/present/{list}"))
             .call()
             .map_err(|_| ())
-            .and_then(|response| read(response, ids.len() * 16))
-            .and_then(|buf| parse_present(&buf, ids))
+            .and_then(|response| read(response, seen.len() * 16))
+            .and_then(|buf| parse_present(&buf, seen))
             .unwrap_or_default()
     };
     Ok(Batch {
@@ -197,22 +206,25 @@ fn transfer_at(origin: &str, ids: &[u128], publish: Option<Publish>, visible: bo
         present,
     })
 }
-fn transfer(ids: &[u128], publish: Option<Publish>, visible: bool) -> ResultBatch {
+fn transfer(ids: &[u128], seen: &[u128], publish: Option<Publish>, visible: bool) -> ResultBatch {
     let origin = origin().ok_or(())?;
-    transfer_at(&origin, ids, publish, visible)
+    transfer_at(&origin, ids, seen, publish, visible)
 }
 impl Directory {
     /// Drop what we know of players no longer nearby (`ids`, sorted). We stay listed as present
     /// only while the directory holds us as visible.
-    fn forget_unseen(&mut self, ids: &[u128], own: u128) {
+    /// `ids` are the players nearby (their looks are kept), `seen` everyone in the player list too
+    /// (their presence is kept); both sorted.
+    fn forget_unseen(&mut self, ids: &[u128], seen: &[u128], own: u128) {
         self.looks.retain(|id, _| ids.binary_search(id).is_ok());
         let announced = self.announced;
         self.present
-            .retain(|id| (*id == own && announced) || ids.binary_search(id).is_ok());
+            .retain(|id| (*id == own && announced) || seen.binary_search(id).is_ok());
     }
     pub fn tick(
         &mut self,
         nearby: impl Iterator<Item = u128>,
+        listed: impl Iterator<Item = u128>,
         own: u128,
         name: &str,
         session: Option<Arc<auth::AuthSession>>,
@@ -224,6 +236,8 @@ impl Directory {
                 Ok(Ok(batch)) => {
                     for id in &req.ids {
                         self.looks.remove(id);
+                    }
+                    for id in &req.seen {
                         self.present.remove(id);
                     }
                     self.looks.extend(batch.looks);
@@ -254,7 +268,22 @@ impl Directory {
         let mut ids: Vec<_> = nearby.filter(|id| *id != own).collect();
         ids.sort_unstable();
         ids.dedup();
-        self.forget_unseen(&ids, own);
+        let mut everyone: Vec<_> = ids
+            .iter()
+            .copied()
+            .chain(listed.filter(|id| *id != own))
+            .collect();
+        everyone.sort_unstable();
+        everyone.dedup();
+        self.forget_unseen(&ids, &everyone, own);
+        // Presence is a short answer: ask about up to 64 players, taking turns when more are listed.
+        let mut seen = everyone;
+        if seen.len() > 64 {
+            let start = self.seen_cursor % seen.len();
+            seen.rotate_left(start);
+            self.seen_cursor = start + 64;
+            seen.truncate(64);
+        }
         if !ids.is_empty() {
             let start = self.cursor % ids.len();
             ids.rotate_left(start);
@@ -283,15 +312,17 @@ impl Directory {
         }
         let (tx, result) = mpsc::channel();
         let requested = ids.clone();
+        let asked = seen.clone();
         if std::thread::Builder::new()
             .name("Helium appearances".into())
             .spawn(move || {
-                let _ = tx.send(transfer(&requested, publish, visible));
+                let _ = tx.send(transfer(&requested, &asked, publish, visible));
             })
             .is_ok()
         {
             self.request = Some(Request {
                 ids,
+                seen,
                 visible,
                 result,
             });
@@ -459,12 +490,18 @@ mod tests {
         directory.looks.insert(2, keyed(vec![2]));
         directory.present.extend([1, 2, own]);
         directory.announced = true;
-        directory.forget_unseen(&[2], own);
+        directory.forget_unseen(&[2], &[2, 5], own);
         assert_eq!(directory.looks.keys().copied().collect::<Vec<_>>(), [2]);
-        assert_eq!(directory.present, HashSet::from([2, own]));
+        // Listed but far away: no look is kept, presence is.
+        directory.present.insert(5);
+        directory.forget_unseen(&[2], &[2, 5], own);
+        assert_eq!(directory.present, HashSet::from([2, 5, own]));
         // Hidden: the directory no longer lists us, so neither do we.
         directory.announced = false;
-        directory.forget_unseen(&[2], own);
+        directory.forget_unseen(&[2], &[2, 5], own);
+        assert_eq!(directory.present, HashSet::from([2, 5]));
+        // Left the player list: forgotten.
+        directory.forget_unseen(&[2], &[2], own);
         assert_eq!(directory.present, HashSet::from([2]));
     }
 }

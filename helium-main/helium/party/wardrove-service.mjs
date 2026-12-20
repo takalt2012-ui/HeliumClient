@@ -134,7 +134,8 @@ export function appearanceService(verify = joinedProfile) {
       }
       if (req.method === "GET" && req.url.startsWith("/wardrove/present/")) {
         const ids = req.url.slice("/wardrove/present/".length).split(",");
-        if (ids.length > 16 || ids.some((id) => !/^([0-9a-f]{32})$/.test(id)))
+        // Presence is asked about everyone in the player list, not only who is nearby.
+        if (ids.length > 64 || ids.some((id) => !/^([0-9a-f]{32})$/.test(id)))
           return finish(400);
         // Only Helium clients that chose to be seen. A skin or a cape never counts.
         const present = [...new Set(ids)].filter((id) => looks.get(id)?.visible);
