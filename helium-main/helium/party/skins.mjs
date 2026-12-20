@@ -68,7 +68,7 @@ export class Skins {
   async local(slot, id, expected) {
     const { uuid } = await this.account();
     if (uuid !== expected || !(uuid === "local" || /^[a-f0-9]{32}$/.test(uuid)))
-      throw Error("Player changed. Open Wardrove again.");
+      throw Error("Player changed. Open Wardrobe again.");
     if (!["skin", "cape"].includes(slot)) throw Error("Unknown slot.");
     const dir = join(this.dir, "wearing", uuid);
     await mkdir(dir, { recursive: true, mode: 0o700 });

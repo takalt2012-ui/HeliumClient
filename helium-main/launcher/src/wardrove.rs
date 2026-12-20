@@ -1,4 +1,4 @@
-//! The native Wardrove page. Both this page and the optional --skins tool use helium-skins.
+//! The native Wardrobe page (the module keeps its old spelling). Both this page and the optional --skins tool use helium-skins.
 use super::*;
 use account::wardrove::{self as library, Change, Model};
 use gpui::{ExternalPaths, RenderImage};
@@ -20,6 +20,8 @@ pub(super) struct Wardrove {
     message: Option<String>,
     error: Option<String>,
     capes: Option<serde_json::Value>,
+    /// The Helium player badge switch; none until it has been read.
+    presence: Option<bool>,
 }
 
 impl Wardrove {
@@ -99,7 +101,10 @@ impl Launcher {
                         None => None,
                     };
                     let (items, skipped) = load(&id, scale)?;
-                    Ok::<_, String>((capes, items, skipped))
+                    let presence = horizon_launcher::helium_features::enabled(
+                        horizon_launcher::helium_features::PRESENCE,
+                    );
+                    Ok::<_, String>((capes, items, skipped, presence.ok()))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -108,8 +113,9 @@ impl Launcher {
                     this.wardrove.refresh();
                 } else {
                     match result {
-                        Ok((capes, items, skipped)) => {
+                        Ok((capes, items, skipped, presence)) => {
                             this.wardrove.items = items;
+                            this.wardrove.presence = presence;
                             if capes.is_some() {
                                 this.wardrove.capes = capes;
                             }
@@ -122,6 +128,40 @@ impl Launcher {
                         }
                         Err(e) => this.wardrove.error = Some(e),
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn wardrove_presence(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.wardrove.busy {
+            return;
+        }
+        self.wardrove.busy = true;
+        self.wardrove.error = None;
+        self.wardrove.message = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    horizon_launcher::helium_features::set(
+                        horizon_launcher::helium_features::PRESENCE,
+                        if on { "true" } else { "false" },
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.wardrove.busy = false;
+                match result {
+                    Ok(()) => {
+                        this.wardrove.presence = Some(on);
+                        this.wardrove.message =
+                            Some(tr("Saved. Restart the game to see the change.").to_owned());
+                    }
+                    Err(e) => this.wardrove.error = Some(e),
                 }
                 cx.notify();
             });
@@ -212,7 +252,7 @@ impl Launcher {
             .min_w_0()
             .gap(px(14.))
             .child(page_header(
-                "Wardrove",
+                "Wardrobe",
                 "Skins and capes for the selected player",
                 &t,
             ));
@@ -325,6 +365,44 @@ impl Launcher {
                 .child(self.player_doll())
                 .child(profile),
         );
+        if let Some(on) = self.wardrove.presence {
+            let (state, action) = if on {
+                (tr("On"), tr("Hide my Helium badge"))
+            } else {
+                (tr("Off"), tr("Show my Helium badge"))
+            };
+            page = page.child(
+                plate(&t)
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(16.))
+                    .p(px(14.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.))
+                            .child(
+                                text(theme::UI)
+                                    .text_color(t.ink)
+                                    .child(trf("Helium badge · {state}", &[("state", state)])),
+                            )
+                            .child(text(theme::CAPTION).text_color(t.muted).child(tr(
+                                "Other Helium players see an H beside your name in the player list. Offline profiles show it too; it is not a Microsoft sign-in.",
+                            ))),
+                    )
+                    .child(
+                        button("ward-presence", action, Kind::Secondary, &t).on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.wardrove_presence(!on, cx)
+                            }),
+                        ),
+                    ),
+            );
+        }
         if self.wardrove.busy {
             page = page.child(quiet_note(tr("Working…"), &t));
         } else if let Some(message) = &self.wardrove.message {

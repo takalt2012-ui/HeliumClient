@@ -1,11 +1,11 @@
 //! Helium's mark as the game draws it before a Helium player's name in the player list: a small
-//! light-blue "H", 8×8 with a one-pixel margin below.
+//! "H" in Helium violet (#6b4bff, the launcher's default accent), 8×8 with a margin below.
 
 /// The mark's rectangles in its 8×8 square: `(x, y, width, height, ARGB)`.
 pub const MARK: [(u8, u8, u8, u8, u32); 3] = [
-    (1, 0, 2, 7, 0xFF7F_D6FF),
-    (5, 0, 2, 7, 0xFF7F_D6FF),
-    (3, 3, 2, 1, 0xFF7F_D6FF),
+    (1, 0, 2, 7, 0xFF6B_4BFF),
+    (5, 0, 2, 7, 0xFF6B_4BFF),
+    (3, 3, 2, 1, 0xFF6B_4BFF),
 ];
 
 /// The mark as 8×8 RGBA texels, rows from the top.

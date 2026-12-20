@@ -151,7 +151,7 @@ impl Page {
             Ok("mods" | "modpacks" | "resourcepacks" | "shaders" | "datapacks") => Page::Mods,
             Ok("servers") => Page::Servers,
             Ok("versions") => Page::Versions,
-            Ok("wardrove") => Page::Wardrove,
+            Ok("wardrobe" | "wardrove") => Page::Wardrove,
             Ok("settings") => Page::Settings,
             _ => Page::Play,
         };
@@ -170,7 +170,7 @@ impl Page {
         (Page::Mods, "Mods", "package"),
         (Page::Servers, "Servers", "server"),
         (Page::Versions, "Versions", "archive"),
-        (Page::Wardrove, "Wardrove", "user"),
+        (Page::Wardrove, "Wardrobe", "user"),
         (Page::Settings, "Settings", "sliders"),
     ];
 
