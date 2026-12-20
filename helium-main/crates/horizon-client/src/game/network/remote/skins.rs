@@ -44,6 +44,14 @@ impl Game<'_> {
             self.gui.atlas.object_skins_revision,
         ));
     }
+    /// The players the appearance directory lists as Helium clients that chose to be seen
+    /// (ourselves too, once it accepted us). A copy: the tab list borrows the game mutably.
+    pub(in crate::game) fn helium_players(&self) -> std::collections::HashSet<u128> {
+        self.remote
+            .as_ref()
+            .map(|r| r.directory.present.clone())
+            .unwrap_or_default()
+    }
     pub(super) fn remote_tab_players_body(
         &mut self,
     ) -> Option<(Vec<horizon_client::tab_list::TabPlayer>, bool, Vec<u128>)> {
@@ -197,6 +205,7 @@ impl Game<'_> {
         let replay = self.replay.standalone;
         self.poll_own_profile();
         let identity = self.auth();
+        let visible = self.settings.extras.helium_presence;
         let Some(r) = self.remote.as_mut() else {
             return;
         };
@@ -204,7 +213,8 @@ impl Game<'_> {
             let own = r.profile;
             let name = r.profile_name.clone();
             let nearby: Vec<_> = r.level_players.values().copied().collect();
-            r.directory.tick(nearby.into_iter(), own, &name, identity);
+            r.directory
+                .tick(nearby.into_iter(), own, &name, identity, visible);
         }
         if !replay && !r.wardrove_hello {
             r.wardrove_hello = true;

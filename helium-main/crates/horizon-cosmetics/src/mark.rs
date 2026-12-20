@@ -1,13 +1,11 @@
-//! Horizon's mark as the game draws it before a Horizon player's name (and the launcher before
-//! yours): two white bars over a violet line, their reflection fainter under it, 8×8.
+//! Helium's mark as the game draws it before a Helium player's name in the player list: a small
+//! light-blue "H", 8×8 with a one-pixel margin below.
 
 /// The mark's rectangles in its 8×8 square: `(x, y, width, height, ARGB)`.
-pub const MARK: [(u8, u8, u8, u8, u32); 5] = [
-    (2, 1, 1, 3, 0xFFFF_FFFF),
-    (5, 1, 1, 3, 0xFFFF_FFFF),
-    (0, 4, 8, 1, 0xFFA9_8FFF),
-    (2, 5, 1, 2, 0x66FF_FFFF),
-    (5, 5, 1, 2, 0x66FF_FFFF),
+pub const MARK: [(u8, u8, u8, u8, u32); 3] = [
+    (1, 0, 2, 7, 0xFF7F_D6FF),
+    (5, 0, 2, 7, 0xFF7F_D6FF),
+    (3, 3, 2, 1, 0xFF7F_D6FF),
 ];
 
 /// The mark as 8×8 RGBA texels, rows from the top.
@@ -22,4 +20,21 @@ pub fn texels() -> [[u8; 4]; 64] {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mark_fits_its_square_and_paints_something() {
+        for (x, y, w, h, _) in MARK {
+            assert!(w > 0 && h > 0 && x + w <= 8 && y + h <= 8);
+        }
+        let painted = texels().iter().filter(|t| t[3] != 0).count();
+        assert!(
+            (20..=40).contains(&painted),
+            "an unobtrusive mark, not a block: {painted}"
+        );
+    }
 }

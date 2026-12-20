@@ -1106,7 +1106,13 @@ impl Game<'_> {
             self.serving.is_none(),
             "a server thread calls no client hook"
         );
-        let marked = horizon_hooks::engine::player_mark;
+        // A mod's mark first, else Helium's for a player the directory lists as a Helium client.
+        const HELIUM: tab_list::NameMark = &horizon_cosmetics::mark::MARK;
+        let helium = self.helium_players();
+        let marked = |id: u128| {
+            horizon_hooks::engine::player_mark(id)
+                .or_else(|| helium.contains(&id).then_some(HELIUM))
+        };
 
         let inputs = TabInputs {
             players: &players,

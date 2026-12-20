@@ -22,6 +22,12 @@ function offlineLookId(name) {
   id[8] = (id[8] & 63) | 128;
   return id.toString("hex");
 }
+// Presence only: the player is a Helium client with nothing to show. Never listed by /nearby.
+const presenceOnly = (bytes) => bytes.length === 0;
+const visibility = (req) => {
+  const value = req.headers["x-helium-visible"];
+  return value === undefined || value === "1" ? true : value === "0" ? false : null;
+};
 async function readLook(req) {
   const parts = [];
   let length = 0;
@@ -37,6 +43,15 @@ export function appearanceService(verify = joinedProfile) {
     looks = new Map();
   const expire = (map, now) => {
     for (const [k, v] of map) if (v.until <= now) map.delete(k);
+  };
+  // A presence-only write keeps the textures a live record already has.
+  const store = (id, bytes, visible, verified, now) => {
+    const old = looks.get(id);
+    if (presenceOnly(bytes)) {
+      if (old && !presenceOnly(old.bytes)) bytes = old.bytes;
+      else if (!visible) return void looks.delete(id);
+    }
+    looks.set(id, { bytes, until: now + 180000, visible, verified });
   };
   return async function handle(req, res, peer) {
     const now = Date.now();
@@ -71,26 +86,33 @@ export function appearanceService(verify = joinedProfile) {
       if (req.method === "PUT" && req.url === "/wardrove/look") {
         const claim = claimed(req);
         if (claim === null) return finish(403);
+        const visible = visibility(req);
+        if (visible === null) return finish(400);
         const bytes = await readLook(req);
         if (!bytes) return finish(413);
-        if (!validLook(bytes)) return finish(400);
+        if (!presenceOnly(bytes) && !validLook(bytes)) return finish(400);
         const { uuid, name: verifiedName } = await verify(claim.name, claim.key);
-        if (looks.size >= 2047 && !looks.has(uuid)) return finish(429);
-        const look = { bytes, until: now + 180000 };
-        looks.set(uuid, look);
+        const ids = [uuid, offlineLookId(verifiedName || claim.name)];
+        // A verified account may fill the table, but never past its capacity.
+        if (looks.size + ids.filter((id) => !looks.has(id)).length > 2047)
+          return finish(429);
         // Java's offline-mode UUID belongs to the verified account's current spelling here.
-        looks.set(offlineLookId(verifiedName || claim.name), look);
+        for (const id of ids) store(id, bytes, visible, true, now);
         return finish(204);
       }
       if (req.method === "PUT" && req.url === "/wardrove/offline/look") {
         const claim = claimed(req);
         if (claim === null) return finish(403);
+        const visible = visibility(req);
+        if (visible === null) return finish(400);
         const bytes = await readLook(req);
         if (!bytes) return finish(413);
-        if (!validLook(bytes)) return finish(400);
+        if (!presenceOnly(bytes) && !validLook(bytes)) return finish(400);
         const id = offlineLookId(claim.name);
+        // A name nobody can prove is never allowed to replace a Microsoft-verified account's.
+        if (looks.get(id)?.verified) return finish(409);
         if (looks.size >= 2047 && !looks.has(id)) return finish(429);
-        looks.set(id, { bytes, until: now + 180000 });
+        store(id, bytes, visible, false, now);
         return finish(204);
       }
       if (req.method === "GET" && req.url.startsWith("/wardrove/nearby/")) {
@@ -102,13 +124,21 @@ export function appearanceService(verify = joinedProfile) {
         const parts = [];
         for (const id of new Set(ids)) {
           const look = looks.get(id);
-          if (!look) continue;
+          if (!look || presenceOnly(look.bytes)) continue;
           const header = Buffer.alloc(18);
           Buffer.from(id, "hex").copy(header);
           header.writeUInt16BE(look.bytes.length, 16);
           parts.push(header, look.bytes);
         }
         return finish(200, Buffer.concat(parts));
+      }
+      if (req.method === "GET" && req.url.startsWith("/wardrove/present/")) {
+        const ids = req.url.slice("/wardrove/present/".length).split(",");
+        if (ids.length > 16 || ids.some((id) => !/^([0-9a-f]{32})$/.test(id)))
+          return finish(400);
+        // Only Helium clients that chose to be seen. A skin or a cape never counts.
+        const present = [...new Set(ids)].filter((id) => looks.get(id)?.visible);
+        return finish(200, Buffer.concat(present.map((id) => Buffer.from(id, "hex"))));
       }
       finish(404);
     } catch {

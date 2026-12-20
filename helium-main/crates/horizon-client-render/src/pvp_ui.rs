@@ -18,6 +18,7 @@ pub(crate) enum PvpRow {
     Editor,
     HideOwnIdentity,
     HideOtherIdentities,
+    HeliumPresence,
     WorldEdit,
     Option(pvp::Opt),
 }
@@ -39,6 +40,7 @@ impl Screen for PvpScreen {
             s.extras.ui_accent,
             s.extras.hide_own_identity,
             s.extras.hide_other_identities,
+            s.extras.helium_presence,
             s.extras.worldedit_cui,
             self.in_world,
         ))
@@ -83,6 +85,12 @@ impl Screen for PvpScreen {
                     lang::get("helium.nick.others"),
                     Value::Switch(s.extras.hide_other_identities),
                 ),
+                Row::new(
+                    PvpRow::HeliumPresence,
+                    lang::get("helium.presence"),
+                    Value::Switch(s.extras.helium_presence),
+                )
+                .about(lang::get("helium.presence.tooltip")),
                 Row::new(
                     PvpRow::WorldEdit,
                     lang::get("helium.worldedit"),
@@ -164,6 +172,7 @@ impl Screen for PvpScreen {
             PvpRow::HideOtherIdentities => {
                 s.extras.hide_other_identities = !s.extras.hide_other_identities
             }
+            PvpRow::HeliumPresence => s.extras.helium_presence = !s.extras.helium_presence,
             PvpRow::WorldEdit => s.extras.worldedit_cui = !s.extras.worldedit_cui,
             PvpRow::Option(opt) => opt.cycle(&mut s.extras.pvp, back),
         }
@@ -190,6 +199,7 @@ impl Screen for PvpScreen {
         s.extras.pvp = before.extras.pvp.clone();
         s.extras.hide_own_identity = before.extras.hide_own_identity;
         s.extras.hide_other_identities = before.extras.hide_other_identities;
+        s.extras.helium_presence = before.extras.helium_presence;
         s.extras.worldedit_cui = before.extras.worldedit_cui;
         s.extras.ui_accent = before.extras.ui_accent;
         s.extras.ui_accent.activate();
