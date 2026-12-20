@@ -11,10 +11,10 @@
 //!
 //! Helium supplies a public Microsoft application ID. A build or run can override it with
 //! `HORIZON_MSA_CLIENT_ID`.
-pub mod session;
 pub mod helium_skin;
-pub mod wardrove;
 mod local;
+pub mod session;
+pub mod wardrove;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -2646,7 +2646,10 @@ fn java_player_with(
     if accounts.offline_account().is_some() {
         launch_for_game(ep, client_id, store, accounts).map_err(|e| e.to_string())?;
     }
-    if let Some(account) = accounts.local_player().or_else(|| accounts.offline_account()) {
+    if let Some(account) = accounts
+        .local_player()
+        .or_else(|| accounts.offline_account())
+    {
         return Ok(crate::java_launch::Player {
             name: account.name.clone(),
             uuid: account.uuid.clone(),

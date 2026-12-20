@@ -251,7 +251,7 @@ enum InstanceCmd {
         #[arg(long)]
         old: bool,
     },
-    /// Download a Java instance's Minecraft files and Java from Mojang for offline play
+    /// Download a Java instance's Minecraft files and Java from Mojang, for the signed-in account that owns the game
     Install { instance: String },
     /// A Java instance's Java: its own Java home or the automatic pick, memory and JVM arguments
     Java {

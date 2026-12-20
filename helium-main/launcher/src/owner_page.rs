@@ -1,4 +1,3 @@
-
 //! The sign-in chooser offers an installed-game profile alongside Microsoft device login.
 use super::*;
 
@@ -100,7 +99,7 @@ impl Launcher {
         (
             tr("Choose how to play").into(),
             tr("Sign in with Microsoft to download Minecraft and join authenticated servers.").into(),
-            tr("Or create an offline account. Helium can reuse installed files or download Minecraft from Mojang for offline play.").into(),
+            tr("Or create an offline account. Helium can reuse installed files; downloading Minecraft from Mojang needs a Microsoft account that owns Java Edition.").into(),
         )
     }
 
@@ -130,19 +129,24 @@ impl Launcher {
         use horizon_launcher::minecraft_versions::TRIAL_PAGE;
 
         let t = self.theme;
-        let download = button("trial-download", "Proceed with download", Kind::Secondary, &t)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if this.asking_owner() {
-                    this.close_owner_screen();
-                    cx.notify();
-                }
+        let download = button(
+            "trial-download",
+            "Proceed with download",
+            Kind::Secondary,
+            &t,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            if this.asking_owner() {
+                this.close_owner_screen();
+                cx.notify();
+            }
 
-                std::thread::spawn(|| {
-                    if let Err(error) = download_trial_client_jar() {
-                        eprintln!("Helium trial download failed: {error}");
-                    }
-                });
-            }));
+            std::thread::spawn(|| {
+                if let Err(error) = download_trial_client_jar() {
+                    eprintln!("Helium trial download failed: {error}");
+                }
+            });
+        }));
         let details = button("trial-details", "Trial details", Kind::Ghost, &t)
             .on_click(|_, _, cx| cx.open_url(TRIAL_PAGE));
         div()
@@ -733,8 +737,7 @@ fn download_trial_client_jar() -> Result<std::path::PathBuf, String> {
     }
 
     const VERSION: &str = "26.4";
-    const METADATA_URL: &str =
-        "https://meta.prismlauncher.org/v1/net.minecraft/26.4.json";
+    const METADATA_URL: &str = "https://meta.prismlauncher.org/v1/net.minecraft/26.4.json";
     const FILE_NAME: &str = "26.4-client.jar";
 
     let metadata_response = ureq::get(METADATA_URL)
@@ -747,14 +750,12 @@ fn download_trial_client_jar() -> Result<std::path::PathBuf, String> {
 
     let artifact = metadata.main_jar.downloads.artifact;
 
-    if artifact.sha1.len() != 40
-        || !artifact.sha1.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
+    if artifact.sha1.len() != 40 || !artifact.sha1.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("Prism metadata contained an invalid SHA-1 checksum".into());
     }
 
-    let downloads = dirs::download_dir()
-        .ok_or_else(|| "Could not locate the Downloads folder".to_string())?;
+    let downloads =
+        dirs::download_dir().ok_or_else(|| "Could not locate the Downloads folder".to_string())?;
 
     fs::create_dir_all(&downloads)
         .map_err(|error| format!("Could not create Downloads folder: {error}"))?;

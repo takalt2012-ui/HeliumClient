@@ -83,7 +83,6 @@ fn a_modern_version_gets_its_rules_placeholders_and_classpath() {
         os,
         window: None,
         server: None,
-        demo: false,
     };
     let cmd = command(&modern(), &launch("osx")).unwrap();
     let a = args(&cmd);
@@ -186,7 +185,6 @@ fn an_old_version_gets_its_natives_and_assets_by_name() {
         os: "osx",
         window: None,
         server: None,
-        demo: false,
     };
     let a = args(&command(&version, &launch).unwrap());
     assert_eq!(fs::read(natives.join("liblwjgl.dylib")).unwrap(), b"lib");
@@ -272,7 +270,6 @@ fn a_loader_profile_plays_on_its_game_version() {
         os: "linux",
         window: None,
         server: None,
-        demo: false,
     };
     let a = args(&command(&version, &launch).unwrap());
     let at = |s: &str| a.iter().position(|x| x == s).unwrap();
@@ -350,7 +347,6 @@ fn a_window_size_and_a_server_to_join() {
         os: "linux",
         window,
         server,
-        demo: false,
     };
     let after = |a: &[String], flag: &str| {
         a.iter()

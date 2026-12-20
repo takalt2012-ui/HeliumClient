@@ -19,7 +19,8 @@ pub fn issues_url() -> String {
 }
 pub const README_URL: &str = "https://github.com/GxpixamoDev/HeliumClient/blob/helium-desktop/helium-main/helium/desktop/README.md";
 /// The players' page on connecting an AI agent (the website's docs/agents.md).
-pub const AGENT_DOCS_URL: &str = "https://github.com/GxpixamoDev/HeliumClient/blob/helium-desktop/helium-main/docs/agents.md";
+pub const AGENT_DOCS_URL: &str =
+    "https://github.com/GxpixamoDev/HeliumClient/blob/helium-desktop/helium-main/docs/agents.md";
 /// This launcher's version: the release workflow sets `HORIZON_LAUNCHER_VERSION` from the
 /// tag it builds (no version-bump commits); other builds say Cargo.toml's.
 pub const VERSION: &str = version_or(option_env!("HORIZON_LAUNCHER_VERSION"));
@@ -524,809 +525,9 @@ pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, St
 
 /// Native Helium releases use the Minecraft version, for example `helium-26.4`.
 pub fn is_game_tag(tag: &str) -> bool {
-    tag.strip_prefix("helium-").is_some_and(|version| h native ARM64 launchers and x64 launchers under ARM64 emulation.
-pub fn can_choose_game_architecture() -> bool {
-supports_game_architecture_choice("windows", native_windows_architecture())
-}
-​/// A downloaded version records its requested and actual architectures. Old installs and imports
-/// have no marker; their PE machine type is used for both.
-fn installed_game_architecture(tag: &str) -> Option<InstalledGameArchitecture> {
-let dir = version_dir(tag);
-serde_json::from_slice(&fs::read(dir.join(GAME_BUILD_ARCHITECTURE)).ok()?)
-.ok()
-.or_else(|| {
-let binary = pe_architecture_file(&dir.join(CLIENT))?;
-Some(InstalledGameArchitecture {
-requested: binary,
-binary,
-})
-})
-}
-​fn pe_architecture_file(path: &Path) -> Option<GameArchitecture> {
-use std::io::{Read, Seek, SeekFrom};
-​let mut file = fs::File::open(path).ok()?;
-let mut dos = [0u8; 0x40];
-file.read_exact(&mut dos).ok()?;
-if &dos[..2] != b"MZ" {
-return None;
-}
-let pe = u32::from_le_bytes(dos[0x3c..0x40].try_into().ok()?);
-file.seek(SeekFrom::Start(u64::from(pe))).ok()?;
-let mut header = [0u8; 6];
-file.read_exact(&mut header).ok()?;
-(&header[..4] == b"PE\x00\x00")
-.then(|| architecture_for_pe_machine(u16::from_le_bytes([header[4], header[5]])))
-.flatten()
-}
-​fn architecture_for_pe_machine(machine: u16) -> Option<GameArchitecture> {
-match machine {
-0x8664 => Some(GameArchitecture::X64),
-0xaa64 => Some(GameArchitecture::Arm64),
-_ => None,
-}
-}
-​fn installation_matches_game_architecture(tag: &str, settings: &Settings) -> bool {
-if !can_choose_game_architecture() {
-return true;
-}
-let Some(target) = selected_game_architecture(settings) else {
-return true;
-};
-installed_game_architecture(tag)
-.is_some_and(|installed| installed_architecture_matches(target, installed))
-}
-​fn installed_architecture_matches(
-target: GameArchitecture,
-installed: InstalledGameArchitecture,
-) -> bool {
-installed.requested == target || installed.binary == target
-}
-​fn game_architecture_install_needed(
-target: GameArchitecture,
-expected: GameArchitecture,
-installed: Option<InstalledGameArchitecture>,
-) -> bool {
-installed.is_none_or(|installed| {
-(installed.requested != target && installed.binary != target)
-|| installed.binary != expected
-})
-}
-​/// Whether an installed version needs the selected architecture downloaded. This also refreshes
-/// old installs with a same-version install when needed to record an ARM64 fallback choice.
-pub fn needs_game_architecture_install(tag: &str, release: &Release) -> bool {
-if !can_choose_game_architecture() {
-return false;
-}
-let Some(expected) = release
-.asset
-.as_ref()
-.and_then(|(url, _)| architecture_for_asset(url))
-else {
-return false;
-};
-let settings = Settings::load();
-let Some(target) = selected_game_architecture(&settings) else {
-return false;
-};
-game_architecture_install_needed(target, expected, installed_game_architecture(tag))
-}
-​fn native_mod_architecture_message(
-process: GameArchitecture,
-selected: GameArchitecture,
-) -> Option<&'static str> {
-(process != selected).then_some(if process == GameArchitecture::X64 {
-"Native mods cannot build for the selected ARM64 game yet. The available compiler builds x64 only."
-} else {
-"Native mods cannot build for the selected x64 game yet. This ARM64 launcher has no matching compiler."
-})
-}
-​pub(crate) fn native_mod_architecture_error() -> Option<String> {
-if !can_choose_game_architecture() {
-return None;
-}
-let process = architecture_for_platform(std::env::consts::ARCH)?;
-let selected = selected_game_architecture(&Settings::load())?;
-native_mod_architecture_message(process, selected)
-.map(|message| crate::i18n::tr(message).to_string())
-}
-​/// Refuse to launch an explicit game architecture until this version has been installed for it.
-pub fn game_architecture_launch_error(tag: &str) -> Option<String> {
-if !can_choose_game_architecture() {
-return None;
-}
-let settings = Settings::load();
-if settings.game_architecture == GameArchitecture::Auto
-|| installation_matches_game_architecture(tag, &settings)
-{
-return None;
-}
-let target = selected_game_architecture(&settings)?;
-let installed = installed_game_architecture(tag).map(|a| a.binary);
-let label = |arch| match arch {
-GameArchitecture::X64 => "x64".to_owned(),
-GameArchitecture::Arm64 => "ARM64".to_owned(),
-GameArchitecture::Auto => crate::i18n::tr("Automatic").to_string(),
-};
-let installed = installed
-.map(label)
-.unwrap_or_else(|| crate::i18n::tr("Unknown").to_string());
-let selected = label(target);
-Some(crate::i18n::trf(
-"This version has a {installed} game build, but Settings selects {selected}. Install the selected build from Versions before launching.",
-&[("installed", &installed), ("selected", &selected)],
-))
-}
-​/// The asset a platform's launcher falls back to when a release has no build of its own.
-const fn game_fallback_for(os: &str, arch: &str) -> Option<&'static str> {
-if same(os, "windows") && same(arch, "aarch64") {
-match platform_assets("windows", "x86_64") {
-Some((game, _)) => Some(game),
-None => None,
-}
-} else {
-None
-}
-}
-​/// The launcher as an AppImage (packaging/linux/appimage.sh): the program and its libraries in
-/// one file. A launcher running from one updates by replacing that file ([appimage_path]), so it
-/// needs this archive rather than the platform's .tar.gz.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub const LAUNCHER_APPIMAGE_ASSET: Option<&str> = Some("horizon-launcher-linux-x86_64.AppImage");
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub const LAUNCHER_APPIMAGE_ASSET: Option<&str> = None;
-​const LAUNCHER_BINARY: &str = if cfg!(windows) {
-"horizon-launcher.exe"
-} else {
-"horizon-launcher"
-};
-​pub(crate) const CLIENT: &str = if cfg!(windows) {
-"horizon-client.exe"
-} else {
-"horizon-client"
-};
-​/// The agent url is fetched with: the launcher's own user agent, through the player's proxy when
-/// one is set (proxy).
-pub(crate) fn agent(url: &str) -> ureq::Agent {
-crate::proxy::agent(
-ureq::AgentBuilder::new()
-.user_agent(&format!("horizon-launcher/{VERSION}"))
-// A connection that goes quiet fails instead of waiting for ever.
-.timeout_connect(std::time::Duration::from_secs(15))
-.timeout_read(std::time::Duration::from_secs(60)),
-url,
-)
-.build()
-}
-​/// A file's body, from the network as the launcher reaches it.
-pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
-let mut body = Vec::new();
-get(url)?
-.into_reader()
-.read_to_end(&mut body)
-.map_err(|e| e.to_string())?;
-Ok(body)
-}
-​pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
-get_unless_missing(url)?.ok_or_else(|| format!("{url} answered 404"))
-}
-​/// [get], with None when the server answers 404: a file that may not exist (a prebuilt game).
-pub(crate) fn get_unless_missing(url: &str) -> Result<Optionureq::Response, String> {
-let mut request = agent(url).get(url);
-// CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.
-if let Some(token) = std::env::var("HORIZON_GITHUB_TOKEN")
-.ok()
-.filter(|t| !t.is_empty())
-{
-if url.starts_with("https://api.github.com/") {
-request = request.set("Authorization", &format!("Bearer {token}"));
-}
-}
-match crate::download_retry::get(&request).map_err(|e| *e) {
-Ok(response) => Ok(Some(response)),
-Err(ureq::Error::Status(404, _)) => Ok(None),
-Err(e) => Err(match e {
-ureq::Error::Status(code, r)
-if url.starts_with("https://api.github.com/")
-&& crate::github::rate_limited(code, |h| r.header(h).map(str::to_owned)) =>
-{
-"GitHub's rate limit was reached. Try again in a few minutes.".into()
-}
-ureq::Error::Status(code, _) => format!("{url} answered {code}"),
-ureq::Error::Transport(t) => format!("No connection: {t}"),
-}),
-}
-}
-​/// Native Helium releases use the Minecraft version, for example helium-26.4.
-pub fn is_game_tag(tag: &str) -> bool {
-tag.strip_prefix("helium-").is_some_and(|version| {
-let valid = |part: &str| {
-(1..=4).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit())
-};
-let parts = version.split('.');
-(2..=3).contains(&parts.clone().count()) && parts.into_iter().all(valid)
-})
-}
-​/// The launcher version in a launcher@X.Y.Z (or launcher-vX.Y.Z) tag, or None for any other tag.
-pub fn launcher_version(tag: &str) -> Option<&str> {
-tag.strip_prefix(LAUNCHER_TAG_PREFIX)
-.or_else(|| tag.strip_prefix(OLD_LAUNCHER_TAG_PREFIX))
-.filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
-}
-​/// The tag this launcher was released as. launcher.yml gives it (HORIZON_LAUNCHER_TAG); a release
-/// built before it did gave only the version, of a launcher-v tag; a build from source is
-/// Cargo.toml's version on the 0.2 line.
-pub fn own_tag() -> String {
-own_tag_of(
-option_env!("HORIZON_LAUNCHER_TAG"),
-option_env!("HORIZON_LAUNCHER_VERSION"),
-)
-}
-​fn own_tag_of(tag: Option<&str>, injected: Option<&str>) -> String {
-match (
-tag.filter(|t| !t.is_empty()),
-injected.filter(|v| !v.is_empty()),
-) {
-(Some(tag), _) => tag.to_string(),
-(None, Some(version)) => format!("{OLD_LAUNCHER_TAG_PREFIX}{version}"),
-(None, None) => format!("{LAUNCHER_TAG_PREFIX}{}", env!("CARGO_PKG_VERSION")),
-}
-}
-​/// Where a tag or version stands among Horizon's releases (docs/versioning.md): the tags from
-/// before 0.2 (vYYYY.MM.DD[.N], launcher-vX.Y.Z) and bare versions first, compared number by
-/// number with missing parts as zero and anything after a - ignored, as launchers always did;
-/// then the 0.2 tags (vX.Y.Z, launcher@X.Y.Z) in semver's order, a pre-release
-/// (v0.3.0-rc.1) before its release.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ReleaseOrder {
-/// Numbers without trailing zeros, so 1.2 and 1.2.0 are equal.
-Before02(Vec<u64>),
-Semver([u64; 3], Prerelease),
-/// A Nightly (nightly-<date>-<commit>), by its date: newer than every release, since the
-/// Nightly is the only build Horizon ships.
-Nightly(String),
-}
-​/// (is a release, the pre-release's identifiers): a release follows every pre-release of its
-/// version; identifiers compare one by one, numbers before words, a shorter list first.
-pub type Prerelease = (bool, Vec<Identifier>);
-​#[derive(Clone, Debug, Partih native ARM64 launchers and x64 launchers under ARM64 emulation.
-pub fn can_choose_game_architecture() -> bool {
-supports_game_architecture_choice("windows", native_windows_architecture())
-}
-​/// A downloaded version records its requested and actual architectures. Old installs and imports
-/// have no marker; their PE machine type is used for both.
-fn installed_game_architecture(tag: &str) -> Option<InstalledGameArchitecture> {
-let dir = version_dir(tag);
-serde_json::from_slice(&fs::read(dir.join(GAME_BUILD_ARCHITECTURE)).ok()?)
-.ok()
-.or_else(|| {
-let binary = pe_architecture_file(&dir.join(CLIENT))?;
-Some(InstalledGameArchitecture {
-requested: binary,
-binary,
-})
-})
-}
-​fn pe_architecture_file(path: &Path) -> Option<GameArchitecture> {
-use std::io::{Read, Seek, SeekFrom};
-​let mut file = fs::File::open(path).ok()?;
-let mut dos = [0u8; 0x40];
-file.read_exact(&mut dos).ok()?;
-if &dos[..2] != b"MZ" {
-return None;
-}
-let pe = u32::from_le_bytes(dos[0x3c..0x40].try_into().ok()?);
-file.seek(SeekFrom::Start(u64::from(pe))).ok()?;
-let mut header = [0u8; 6];
-file.read_exact(&mut header).ok()?;
-(&header[..4] == b"PE\x00\x00")
-.then(|| architecture_for_pe_machine(u16::from_le_bytes([header[4], header[5]])))
-.flatten()
-}
-​fn architecture_for_pe_machine(machine: u16) -> Option<GameArchitecture> {
-match machine {
-0x8664 => Some(GameArchitecture::X64),
-0xaa64 => Some(GameArchitecture::Arm64),
-_ => None,
-}
-}
-​fn installation_matches_game_architecture(tag: &str, settings: &Settings) -> bool {
-if !can_choose_game_architecture() {
-return true;
-}
-let Some(target) = selected_game_architecture(settings) else {
-return true;
-};
-installed_game_architecture(tag)
-.is_some_and(|installed| installed_architecture_matches(target, installed))
-}
-​fn installed_architecture_matches(
-target: GameArchitecture,
-installed: InstalledGameArchitecture,
-) -> bool {
-installed.requested == target || installed.binary == target
-}
-​fn game_architecture_install_needed(
-target: GameArchitecture,
-expected: GameArchitecture,
-installed: Option<InstalledGameArchitecture>,
-) -> bool {
-installed.is_none_or(|installed| {
-(installed.requested != target && installed.binary != target)
-|| installed.binary != expected
-})
-}
-​/// Whether an installed version needs the selected architecture downloaded. This also refreshes
-/// old installs with a same-version install when needed to record an ARM64 fallback choice.
-pub fn needs_game_architecture_install(tag: &str, release: &Release) -> bool {
-if !can_choose_game_architecture() {
-return false;
-}
-let Some(expected) = release
-.asset
-.as_ref()
-.and_then(|(url, _)| architecture_for_asset(url))
-else {
-return false;
-};
-let settings = Settings::load();
-let Some(target) = selected_game_architecture(&settings) else {
-return false;
-};
-game_architecture_install_needed(target, expected, installed_game_architecture(tag))
-}
-​fn native_mod_architecture_message(
-process: GameArchitecture,
-selected: GameArchitecture,
-) -> Option<&'static str> {
-(process != selected).then_some(if process == GameArchitecture::X64 {
-"Native mods cannot build for the selected ARM64 game yet. The available compiler builds x64 only."
-} else {
-"Native mods cannot build for the selected x64 game yet. This ARM64 launcher has no matching compiler."
-})
-}
-​pub(crate) fn native_mod_architecture_error() -> Option<String> {
-if !can_choose_game_architecture() {
-return None;
-}
-let process = architecture_for_platform(std::env::consts::ARCH)?;
-let selected = selected_game_architecture(&Settings::load())?;
-native_mod_architecture_message(process, selected)
-.map(|message| crate::i18n::tr(message).to_string())
-}
-​/// Refuse to launch an explicit game architecture until this version has been installed for it.
-pub fn game_architecture_launch_error(tag: &str) -> Option<String> {
-if !can_choose_game_architecture() {
-return None;
-}
-let settings = Settings::load();
-if settings.game_architecture == GameArchitecture::Auto
-|| installation_matches_game_architecture(tag, &settings)
-{
-return None;
-}
-let target = selected_game_architecture(&settings)?;
-let installed = installed_game_architecture(tag).map(|a| a.binary);
-let label = |arch| match arch {
-GameArchitecture::X64 => "x64".to_owned(),
-GameArchitecture::Arm64 => "ARM64".to_owned(),
-GameArchitecture::Auto => crate::i18n::tr("Automatic").to_string(),
-};
-let installed = installed
-.map(label)
-.unwrap_or_else(|| crate::i18n::tr("Unknown").to_string());
-let selected = label(target);
-Some(crate::i18n::trf(
-"This version has a {installed} game build, but Settings selects {selected}. Install the selected build from Versions before launching.",
-&[("installed", &installed), ("selected", &selected)],
-))
-}
-​/// The asset a platform's launcher falls back to when a release has no build of its own.
-const fn game_fallback_for(os: &str, arch: &str) -> Option<&'static str> {
-if same(os, "windows") && same(arch, "aarch64") {
-match platform_assets("windows", "x86_64") {
-Some((game, _)) => Some(game),
-None => None,
-}
-} else {
-None
-}
-}
-​/// The launcher as an AppImage (packaging/linux/appimage.sh): the program and its libraries in
-/// one file. A launcher running from one updates by replacing that file ([appimage_path]), so it
-/// needs this archive rather than the platform's .tar.gz.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub const LAUNCHER_APPIMAGE_ASSET: Option<&str> = Some("horizon-launcher-linux-x86_64.AppImage");
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub const LAUNCHER_APPIMAGE_ASSET: Option<&str> = None;
-​const LAUNCHER_BINARY: &str = if cfg!(windows) {
-"horizon-launcher.exe"
-} else {
-"horizon-launcher"
-};
-​pub(crate) const CLIENT: &str = if cfg!(windows) {
-"horizon-client.exe"
-} else {
-"horizon-client"
-};
-​/// The agent url is fetched with: the launcher's own user agent, through the player's proxy when
-/// one is set (proxy).
-pub(crate) fn agent(url: &str) -> ureq::Agent {
-crate::proxy::agent(
-ureq::AgentBuilder::new()
-.user_agent(&format!("horizon-launcher/{VERSION}"))
-// A connection that goes quiet fails instead of waiting for ever.
-.timeout_connect(std::time::Duration::from_secs(15))
-.timeout_read(std::time::Duration::from_secs(60)),
-url,
-)
-.build()
-}
-​/// A file's body, from the network as the launcher reaches it.
-pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
-let mut body = Vec::new();
-get(url)?
-.into_reader()
-.read_to_end(&mut body)
-.map_err(|e| e.to_string())?;
-Ok(body)
-}
-​pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
-get_unless_missing(url)?.ok_or_else(|| format!("{url} answered 404"))
-}
-​/// [get], with None when the server answers 404: a file that may not exist (a prebuilt game).
-pub(crate) fn get_unless_missing(url: &str) -> Result<Optionureq::Response, String> {
-let mut request = agent(url).get(url);
-// CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.
-if let Some(token) = std::env::var("HORIZON_GITHUB_TOKEN")
-.ok()
-.filter(|t| !t.is_empty())
-{
-if url.starts_with("https://api.github.com/") {
-request = request.set("Authorization", &format!("Bearer {token}"));
-}
-}
-match crate::download_retry::get(&request).map_err(|e| *e) {
-Ok(response) => Ok(Some(response)),
-Err(ureq::Error::Status(404, _)) => Ok(None),
-Err(e) => Err(match e {
-ureq::Error::Status(code, r)
-if url.starts_with("https://api.github.com/")
-&& crate::github::rate_limited(code, |h| r.header(h).map(str::to_owned)) =>
-{
-"GitHub's rate limit was reached. Try again in a few minutes.".into()
-}
-ureq::Error::Status(code, _) => format!("{url} answered {code}"),
-ureq::Error::Transport(t) => format!("No connection: {t}"),
-}),
-}
-}
-​/// Native Helium releases use the Minecraft version, for example helium-26.4.
-pub fn is_game_tag(tag: &str) -> bool {
-tag.strip_prefix("helium-").is_some_and(|version| {
-let valid = |part: &str| {
-(1..=4).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit())
-};
-let parts = version.split('.');
-(2..=3).contains(&parts.clone().count()) && parts.into_iter().all(valid)
-})
-}
-​/// The launcher version in a launcher@X.Y.Z (or launcher-vX.Y.Z) tag, or None for any other tag.
-pub fn launcher_version(tag: &str) -> Option<&str> {
-tag.strip_prefix(LAUNCHER_TAG_PREFIX)
-.or_else(|| tag.strip_prefix(OLD_LAUNCHER_TAG_PREFIX))
-.filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
-}
-​/// The tag this launcher was released as. launcher.yml gives it (HORIZON_LAUNCHER_TAG); a release
-/// built before it did gave only the version, of a launcher-v tag; a build from source is
-/// Cargo.toml's version on the 0.2 line.
-pub fn own_tag() -> String {
-own_tag_of(
-option_env!("HORIZON_LAUNCHER_TAG"),
-option_env!("HORIZON_LAUNCHER_VERSION"),
-)
-}
-​fn own_tag_of(tag: Option<&str>, injected: Option<&str>) -> String {
-match (
-tag.filter(|t| !t.is_empty()),
-injected.filter(|v| !v.is_empty()),
-) {
-(Some(tag), _) => tag.to_string(),
-(None, Some(version)) => format!("{OLD_LAUNCHER_TAG_PREFIX}{version}"),
-(None, None) => format!("{LAUNCHER_TAG_PREFIX}{}", env!("CARGO_PKG_VERSION")),
-}
-}
-​/// Where a tag or version stands among Horizon's releases (docs/versioning.md): the tags from
-/// before 0.2 (vYYYY.MM.DD[.N], launcher-vX.Y.Z) and bare versions first, compared number by
-/// number with missing parts as zero and anything after a - ignored, as launchers always did;
-/// then the 0.2 tags (vX.Y.Z, launcher@X.Y.Z) in semver's order, a pre-release
-/// (v0.3.0-rc.1) before its release.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ReleaseOrder {
-/// Numbers without trailing zeros, so 1.2 and 1.2.0 are equal.
-Before02(Vec<u64>),
-Semver([u64; 3], Prerelease),
-/// A Nightly (nightly-<date>-<commit>), by its date: newer than every release, since the
-/// Nightly is the only build Horizon ships.
-Nightly(String),
-}
-​/// (is a release, the pre-release's identifiers): a release follows every pre-release of its
-/// version; identifiers compare one by one, numbers before words, a shorter list first.
-pub type Prerelease = (bool, Vec<Identifier>);
-​#[derive(Clone, Debug, Partirving
-/// existing x64, Linux and macOS behavior. Manual choices are honored on native Windows ARM.
-fn game_assets_for(
-    os: &str,
-    native: Option<&str>,
-    process: &str,
-    choice: GameArchitecture,
-) -> Option<(&'static str, Option<&'static str>)> {
-    let arch = if supports_game_architecture_choice(os, native) {
-        match choice {
-            GameArchitecture::Auto => process,
-            GameArchitecture::X64 => "x86_64",
-            GameArchitecture::Arm64 => "aarch64",
-        }
-    } else {
-        process
-    };
-    let (asset, _) = platform_assets(os, arch)?;
-    Some((asset, game_fallback_for(os, arch)))
-}
-
-fn selected_game_architecture(settings: &Settings) -> Option<GameArchitecture> {
-    if std::env::consts::OS != "windows" {
-        return None;
-    }
-    let arch = if supports_game_architecture_choice("windows", native_windows_architecture()) {
-        match settings.game_architecture {
-            GameArchitecture::Auto => std::env::consts::ARCH,
-            GameArchitecture::X64 => "x86_64",
-            GameArchitecture::Arm64 => "aarch64",
-        }
-    } else {
-        std::env::consts::ARCH
-    };
-    architecture_for_platform(arch)
-}
-
-/// True for both native ARM64 launchers and x64 launchers under ARM64 emulation.
-pub fn can_choose_game_architecture() -> bool {
-    supports_game_architecture_choice("windows", native_windows_architecture())
-}
-
-/// A downloaded version records its requested and actual architectures. Old installs and imports
-/// have no marker; their PE machine type is used for both.
-fn installed_game_architecture(tag: &str) -> Option<InstalledGameArchitecture> {
-    let dir = version_dir(tag);
-    serde_json::from_slice(&fs::read(dir.join(GAME_BUILD_ARCHITECTURE)).ok()?)
-        .ok()
-        .or_else(|| {
-            let binary = pe_architecture_file(&dir.join(CLIENT))?;
-            Some(InstalledGameArchitecture {
-                requested: binary,
-                binary,
-            })
-        })
-}
-
-fn pe_architecture_file(path: &Path) -> Option<GameArchitecture> {
-    use std::io::{Read, Seek, SeekFrom};
-
-    let mut file = fs::File::open(path).ok()?;
-    let mut dos = [0u8; 0x40];
-    file.read_exact(&mut dos).ok()?;
-    if &dos[..2] != b"MZ" {
-        return None;
-    }
-    let pe = u32::from_le_bytes(dos[0x3c..0x40].try_into().ok()?);
-    file.seek(SeekFrom::Start(u64::from(pe))).ok()?;
-    let mut header = [0u8; 6];
-    file.read_exact(&mut header).ok()?;
-    (&header[..4] == b"PE\x00\x00")
-        .then(|| architecture_for_pe_machine(u16::from_le_bytes([header[4], header[5]])))
-        .flatten()
-}
-
-fn architecture_for_pe_machine(machine: u16) -> Option<GameArchitecture> {
-    match machine {
-        0x8664 => Some(GameArchitecture::X64),
-        0xaa64 => Some(GameArchitecture::Arm64),
-        _ => None,
-    }
-}
-
-fn installation_matches_game_architecture(tag: &str, settings: &Settings) -> bool {
-    if !can_choose_game_architecture() {
-        return true;
-    }
-    let Some(target) = selected_game_architecture(settings) else {
-        return true;
-    };
-    installed_game_architecture(tag)
-        .is_some_and(|installed| installed_architecture_matches(target, installed))
-}
-
-fn installed_architecture_matches(
-    target: GameArchitecture,
-    installed: InstalledGameArchitecture,
-) -> bool {
-    installed.requested == target || installed.binary == target
-}
-
-fn game_architecture_install_needed(
-    target: GameArchitecture,
-    expected: GameArchitecture,
-    installed: Option<InstalledGameArchitecture>,
-) -> bool {
-    installed.is_none_or(|installed| {
-        (installed.requested != target && installed.binary != target)
-            || installed.binary != expected
-    })
-}
-
-/// Whether an installed version needs the selected architecture downloaded. This also refreshes
-/// old installs with a same-version install when needed to record an ARM64 fallback choice.
-pub fn needs_game_architecture_install(tag: &str, release: &Release) -> bool {
-    if !can_choose_game_architecture() {
-        return false;
-    }
-    let Some(expected) = release
-        .asset
-        .as_ref()
-        .and_then(|(url, _)| architecture_for_asset(url))
-    else {
-        return false;
-    };
-    let settings = Settings::load();
-    let Some(target) = selected_game_architecture(&settings) else {
-        return false;
-    };
-    game_architecture_install_needed(target, expected, installed_game_architecture(tag))
-}
-
-fn native_mod_architecture_message(
-    process: GameArchitecture,
-    selected: GameArchitecture,
-) -> Option<&'static str> {
-    (process != selected).then_some(if process == GameArchitecture::X64 {
-        "Native mods cannot build for the selected ARM64 game yet. The available compiler builds x64 only."
-    } else {
-        "Native mods cannot build for the selected x64 game yet. This ARM64 launcher has no matching compiler."
-    })
-}
-
-pub(crate) fn native_mod_architecture_error() -> Option<String> {
-    if !can_choose_game_architecture() {
-        return None;
-    }
-    let process = architecture_for_platform(std::env::consts::ARCH)?;
-    let selected = selected_game_architecture(&Settings::load())?;
-    native_mod_architecture_message(process, selected)
-        .map(|message| crate::i18n::tr(message).to_string())
-}
-
-/// Refuse to launch an explicit game architecture until this version has been installed for it.
-pub fn game_architecture_launch_error(tag: &str) -> Option<String> {
-    if !can_choose_game_architecture() {
-        return None;
-    }
-    let settings = Settings::load();
-    if settings.game_architecture == GameArchitecture::Auto
-        || installation_matches_game_architecture(tag, &settings)
-    {
-        return None;
-    }
-    let target = selected_game_architecture(&settings)?;
-    let installed = installed_game_architecture(tag).map(|a| a.binary);
-    let label = |arch| match arch {
-        GameArchitecture::X64 => "x64".to_owned(),
-        GameArchitecture::Arm64 => "ARM64".to_owned(),
-        GameArchitecture::Auto => crate::i18n::tr("Automatic").to_string(),
-    };
-    let installed = installed
-        .map(label)
-        .unwrap_or_else(|| crate::i18n::tr("Unknown").to_string());
-    let selected = label(target);
-    Some(crate::i18n::trf(
-        "This version has a {installed} game build, but Settings selects {selected}. Install the selected build from Versions before launching.",
-        &[("installed", &installed), ("selected", &selected)],
-    ))
-}
-
-/// The asset a platform's launcher falls back to when a release has no build of its own.
-const fn game_fallback_for(os: &str, arch: &str) -> Option<&'static str> {
-    if same(os, "windows") && same(arch, "aarch64") {
-        match platform_assets("windows", "x86_64") {
-            Some((game, _)) => Some(game),
-            None => None,
-        }
-    } else {
-        None
-    }
-}
-
-/// The launcher as an AppImage (`packaging/linux/appimage.sh`): the program and its libraries in
-/// one file. A launcher running from one updates by replacing that file ([`appimage_path`]), so it
-/// needs this archive rather than the platform's `.tar.gz`.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub const LAUNCHER_APPIMAGE_ASSET: Option<&str> = Some("horizon-launcher-linux-x86_64.AppImage");
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub const LAUNCHER_APPIMAGE_ASSET: Option<&str> = None;
-
-const LAUNCHER_BINARY: &str = if cfg!(windows) {
-    "horizon-launcher.exe"
-} else {
-    "horizon-launcher"
-};
-
-pub(crate) const CLIENT: &str = if cfg!(windows) {
-    "horizon-client.exe"
-} else {
-    "horizon-client"
-};
-
-/// The agent `url` is fetched with: the launcher's own user agent, through the player's proxy when
-/// one is set (`proxy`).
-pub(crate) fn agent(url: &str) -> ureq::Agent {
-    crate::proxy::agent(
-        ureq::AgentBuilder::new()
-            .user_agent(&format!("horizon-launcher/{VERSION}"))
-            // A connection that goes quiet fails instead of waiting for ever.
-            .timeout_connect(std::time::Duration::from_secs(15))
-            .timeout_read(std::time::Duration::from_secs(60)),
-        url,
-    )
-    .build()
-}
-
-/// A file's body, from the network as the launcher reaches it.
-pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
-    let mut body = Vec::new();
-    get(url)?
-        .into_reader()
-        .read_to_end(&mut body)
-        .map_err(|e| e.to_string())?;
-    Ok(body)
-}
-
-pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
-    get_unless_missing(url)?.ok_or_else(|| format!("{url} answered 404"))
-}
-
-/// [`get`], with `None` when the server answers 404: a file that may not exist (a prebuilt game).
-pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, String> {
-    let mut request = agent(url).get(url);
-    // CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.
-    if let Some(token) = std::env::var("HORIZON_GITHUB_TOKEN")
-        .ok()
-        .filter(|t| !t.is_empty())
-    {
-        if url.starts_with("https://api.github.com/") {
-            request = request.set("Authorization", &format!("Bearer {token}"));
-        }
-    }
-    match crate::download_retry::get(&request).map_err(|e| *e) {
-        Ok(response) => Ok(Some(response)),
-        Err(ureq::Error::Status(404, _)) => Ok(None),
-        Err(e) => Err(match e {
-            ureq::Error::Status(code, r)
-                if url.starts_with("https://api.github.com/")
-                    && crate::github::rate_limited(code, |h| r.header(h).map(str::to_owned)) =>
-            {
-                "GitHub's rate limit was reached. Try again in a few minutes.".into()
-            }
-            ureq::Error::Status(code, _) => format!("{url} answered {code}"),
-            ureq::Error::Transport(t) => format!("No connection: {t}"),
-        }),
-    }
-}
-
-/// Native Helium releases use the Minecraft version, for example `helium-26.4`.
-pub fn is_game_tag(tag: &str) -> bool {
     tag.strip_prefix("helium-").is_some_and(|version| {
-        let valid = |part: &str| {
-            (1..=4).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit())
-        };
+        let valid =
+            |part: &str| (1..=4).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit());
         let parts = version.split('.');
         (2..=3).contains(&parts.clone().count()) && parts.into_iter().all(valid)
     })
@@ -1390,8 +591,17 @@ const FIRST_YEAR: u64 = 1000;
 
 pub fn release_order(tag: &str) -> ReleaseOrder {
     if is_game_tag(tag) {
-        let mut parts = tag["helium-".len()..].split('.').map(|p| p.parse().unwrap_or(0));
-        return ReleaseOrder::Semver([parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0)], (true, vec![]));
+        let mut parts = tag["helium-".len()..]
+            .split('.')
+            .map(|p| p.parse().unwrap_or(0));
+        return ReleaseOrder::Semver(
+            [
+                parts.next().unwrap_or(0),
+                parts.next().unwrap_or(0),
+                parts.next().unwrap_or(0),
+            ],
+            (true, vec![]),
+        );
     }
     if let Some(date) = crate::nightly::date_of(tag) {
         return ReleaseOrder::Nightly(date.to_owned());
@@ -1640,7 +850,11 @@ pub fn latest(releases: &[Release]) -> Option<&Release> {
 /// The releases a launcher installs by itself: every one that is published as a release, so
 /// GitHub's latest when it comes out. The pre-releases of the old Alpha channel are left out.
 pub fn installable_updates(releases: &[Release]) -> Vec<Release> {
-    releases.iter().filter(|r| is_game_tag(&r.tag) || !r.prerelease).cloned().collect()
+    releases
+        .iter()
+        .filter(|r| is_game_tag(&r.tag) || !r.prerelease)
+        .cloned()
+        .collect()
 }
 
 /// How often a launcher left open looks for new releases: they come out several times a day.
@@ -3027,29 +2241,6 @@ fn download_for_owner(
     log: &dyn Fn(String),
 ) -> Result<(), PrepareFailure> {
     let mut accounts = account::Accounts::load();
-    // Cracked/offline profiles can download Mojang's public game files for offline play.
-    if accounts.local_player().is_some() {
-        log(format!(
-            "Downloading Minecraft {} from Mojang for offline play",
-            pins.version
-        ));
-        return mojang::download_http(
-            pins,
-            dir,
-            mojang_os(),
-            mojang::JOBS,
-            fetch,
-            &mojang::CANCEL,
-            log,
-        )
-        .map_err(|e| {
-            format!(
-                "\n  • Helium tried to download {} from Mojang for offline play, but: {e}",
-                pins.version
-            )
-            .into()
-        });
-    }
     // Any account that owns the game may download it (`launch`), not only the one that plays.
     let pass = account::launch(
         &account::Endpoints::live(),
@@ -3089,32 +2280,6 @@ pub fn download_version_for_owner(
     Ok(dir)
 }
 
-/// Downloads Minecraft `id` from Mojang for an offline profile, without a Microsoft owner check.
-/// Files still use Mojang's manifest, layout, sizes and SHA-1 checks. Only use this when the
-/// player is entitled to the game; it is exposed for local offline profiles.
-pub fn download_version_for_offline(
-    id: &str,
-    manifest_sha1: &str,
-    log: &dyn Fn(String),
-) -> Result<PathBuf, String> {
-    let dir = data_dir().join("minecraft");
-    let fetch = crate::downloads::install_metadata;
-    let pins = sources::Pins::for_version(id, manifest_sha1);
-    mojang::download_http(
-        &pins,
-        &dir,
-        mojang_os(),
-        mojang::JOBS,
-        &fetch,
-        &mojang::CANCEL,
-        log,
-    )
-    .map_err(|e| {
-        format!("\n  • Helium tried to download {id} from Mojang for offline play, but: {e}")
-    })?;
-    Ok(dir)
-}
-
 /// The files a Java instance needs before its command can be built, downloaded and checked.
 struct JavaFiles {
     minecraft: PathBuf,
@@ -3125,8 +2290,9 @@ struct JavaFiles {
 }
 
 /// Ensures a Java instance's Minecraft version, loader and Java are installed and returns the
-/// resolved launch files. A local offline profile downloads from Mojang without an owner check;
-/// every other profile keeps the existing Microsoft ownership gate.
+/// resolved launch files. Files already installed start for any profile, a local offline one
+/// included; downloading Mojang's files always passes the Microsoft ownership gate
+/// (`download_version_for_owner`), whoever plays.
 fn java_files(
     instance: &crate::instances::Instance,
     log: &dyn Fn(String),
@@ -3151,11 +2317,7 @@ fn java_files(
     if !marker.is_file() {
         let listed = crate::minecraft_versions::load()?;
         let version = listed.find(&game.minecraft)?;
-        if account::plays_as_local_profile() {
-            download_version_for_offline(&version.id, &version.sha1, log)?;
-        } else {
-            download_version_for_owner(&version.id, &version.sha1, log)?;
-        }
+        download_version_for_owner(&version.id, &version.sha1, log)?;
         fs::write(&marker, "").map_err(|e| format!("{}: {e}", marker.display()))?;
     }
     // The Java the game needs, which also runs a loader's installer.
@@ -3249,70 +2411,9 @@ pub fn java_game(
             instance.name
         )
     })?;
-    let mut accounts = account::Accounts::load();
-let player = if let Some(local) = accounts.local_player().or_else(|| accounts.offline_account()) {
-        crate::java_launch::Player {
-            name: local.name.clone(),
-            uuid: local.uuid.clone(),
-            token: "0".into(),
-            xuid: String::new(),
-        }
-    } else {
-        let pass = account::launch(
-            &account::Endpoints::live(),
-            account::client_id().as_deref(),
-            account::store(),
-            &mut accounts,
-        )
-        .map_err(|e| e.to_string())?;
-        if accounts.local_player().is_none() {
-            let _ = accounts.save_renewed();
-        }
-        if let Some((acc, secrets)) = pass.session.clone().or_else(|| pass.owner.clone()) {
-            let token = secrets.minecraft_token_clone();
-            if secrets.owns_game() {
-                crate::java_launch::Player {
-                    name: acc.name,
-                    uuid: acc.uuid,
-                    token,
-                    xuid: secrets.xuid().to_string(),
-                }
-            } else {
-                crate::java_launch::Player {
-                    name: acc.name,
-                    uuid: acc.uuid,token,
-                        xuid: secrets.xuid().to_string(),
-                    },
-                    false,
-                )
-            } else {
-                (
-                    crate::java_launch::Player {
-                        name: acc.name,
-                        uuid: acc.uuid,
-                        token: "0".into(),
-                        xuid: String::new(),
-                    },
-                    true,
-                )
-            }
-        } else {
-            let acc = accounts.selected().cloned();
-            if let Some(a) = acc {
-                (
-                    crate::java_launch::Player {
-                        name: a.name,
-                        uuid: a.uuid,
-                        token: "0".into(),
-                        xuid: String::new(),
-                    },
-                    true,
-                )
-            } else {
-                return Err("Sign in with a Microsoft account that owns Minecraft: Java Edition, or create a local profile to play in demo.".into());
-            }
-        }
-    };
+    // A local or offline profile plays with no Microsoft token; every other account passes the
+    // owner gate and carries its Minecraft token (`account::java_player`).
+    let player = account::java_player()?;
     crate::java_launch::command(
         &files.version,
         &crate::java_launch::Launch {
@@ -3328,7 +2429,6 @@ let player = if let Some(local) = accounts.local_player().or_else(|| accounts.of
             os: crate::java_launch::os_name(),
             window: game.window,
             server,
-            demo,
         },
     )
 }
@@ -4710,12 +3810,9 @@ pub use update_selection::{select_after_update, selection_after_install, Install
 /// Installs `tag` (or with "latest" the newest release, pre-releases left out). A manual install
 /// uses it for the instance Play starts. Updates maintain the old launcher's compatibility fields.
 pub fn install_tag(tag: &str, as_update: bool, progress: impl Fn(f32)) -> Result<String, String> {
-    install_tag_with(
-        tag,
-        as_update,
-        releases,
-        |release| install(release, progress),
-    )
+    install_tag_with(tag, as_update, releases, |release| {
+        install(release, progress)
+    })
 }
 
 fn install_tag_with(
@@ -6297,10 +5394,7 @@ pub fn {f}("
     fn each_mac_picks_the_build_for_its_processor() {
         assert_eq!(
             platform_assets("macos", "aarch64"),
-            Some((
-                "helium-macos-arm64.zip",
-                "helium-launcher-macos-arm64.zip"
-            ))
+            Some(("helium-macos-arm64.zip", "helium-launcher-macos-arm64.zip"))
         );
         assert_eq!(
             platform_assets("macos", "x86_64"),
@@ -6308,10 +5402,7 @@ pub fn {f}("
         );
         assert_eq!(
             platform_assets("windows", "x86_64"),
-            Some((
-                "helium-windows-x64.zip",
-                "helium-launcher-windows-x64.zip"
-            ))
+            Some(("helium-windows-x64.zip", "helium-launcher-windows-x64.zip"))
         );
         assert_eq!(
             platform_assets("windows", "aarch64"),
@@ -8214,7 +7305,10 @@ pub fn {f}("
         let defaults = Links::default();
         assert!(defaults.discord.is_empty());
         assert!(defaults.sponsor.is_empty());
-        assert_eq!(defaults.website, "https://github.com/GxpixamoDev/HeliumClient");
+        assert_eq!(
+            defaults.website,
+            "https://github.com/GxpixamoDev/HeliumClient"
+        );
         assert_eq!(
             Links::parse(r#"{"roadmap":"https://example.org/tasks","docs":" "}"#),
             Links {
