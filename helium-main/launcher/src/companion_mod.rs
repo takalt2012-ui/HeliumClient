@@ -1,10 +1,10 @@
 //! The Companion Mod download on the owner page, next to "Proceed with download".
 //!
-//! Its button text, description, file name, URL and checksum come from `companion-mod.json` in
-//! the launcher's data folder (`HELIUM_COMPANION_MOD_CONFIG` names another file), so they can be
-//! changed without a new launcher. Without that file there is no button. The download must carry
-//! a SHA-256: a mod is code, so a file whose hash is not the one written in the configuration is
-//! never kept.
+//! The button, its description, the file name and the link are built in (`default_config`), and
+//! `companion-mod.json` in the launcher's data folder (`HELIUM_COMPANION_MOD_CONFIG` names another
+//! file) replaces them, so they can be changed without a new launcher. With a `sha256` in it, a
+//! file whose hash is not that one is never kept; without one the file is kept as it comes (a JAR
+//! still has to be a JAR), and the launcher says it was not checked.
 //!
 //! `companion-mod.example.json` beside the launcher's sources is a ready example, and
 //! `docs/companion-mod.md` says where the file goes and how to get the SHA-256.
@@ -29,7 +29,21 @@ pub struct Config {
     pub description: String,
     pub file_name: String,
     pub url: String,
+    /// The file's SHA-256, or empty for none (the download is then not checked against a hash).
+    #[serde(default)]
     pub sha256: String,
+}
+
+/// What the button does without a `companion-mod.json`.
+pub fn default_config() -> Config {
+    Config {
+        button: "Download Companion Mod".into(),
+        description: "Downloads 26.4.jar to your Downloads folder.".into(),
+        file_name: "26.4.jar".into(),
+        url: "https://drive.google.com/uc?export=download&id=18QOtEET8Wwe1z48Hk1M7a6e42USXUwSm"
+            .into(),
+        sha256: String::new(),
+    }
 }
 
 /// Reads and checks a configuration; the error says which field is wrong.
@@ -58,8 +72,10 @@ pub fn parse(json: &str) -> Result<Config, String> {
     if !config.url.starts_with("https://") || config.url.contains(char::is_whitespace) {
         return Err("\"url\" must be an https:// link".into());
     }
-    if config.sha256.len() != 64 || !config.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("\"sha256\" must be the file's 64-digit SHA-256".into());
+    if !config.sha256.is_empty()
+        && (config.sha256.len() != 64 || !config.sha256.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("\"sha256\" must be the file's 64-digit SHA-256 (or left empty)".into());
     }
     Ok(config)
 }
@@ -91,13 +107,13 @@ fn drive_id(url: &str) -> Option<&str> {
     valid.then_some(id)
 }
 
-/// Saves `reader` as `dir/file_name` when it is a JAR of at most `max` bytes whose SHA-256 is
-/// `sha256`. The bytes go to a `.part` file first, and nothing is kept on any failure.
+/// Saves `reader` as `dir/file_name` when it is a JAR of at most `max` bytes and, with a `sha256`,
+/// has that SHA-256. The bytes go to a `.part` file first, and nothing is kept on any failure.
 pub fn save_verified(
     mut reader: impl Read,
     dir: &Path,
     file_name: &str,
-    sha256: &str,
+    sha256: Option<&str>,
     max: u64,
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
@@ -140,9 +156,9 @@ pub fn save_verified(
             return Err("The download was empty.".into());
         }
         let actual = format!("{:x}", hasher.finalize());
-        if !actual.eq_ignore_ascii_case(sha256) {
+        if let Some(expected) = sha256.filter(|h| !actual.eq_ignore_ascii_case(h)) {
             return Err(format!(
-                "The download's checksum does not match: expected {sha256}, got {actual}"
+                "The download's checksum does not match: expected {expected}, got {actual}"
             ));
         }
         if destination.exists() {
@@ -172,7 +188,7 @@ pub fn download(config: &Config) -> Result<PathBuf, String> {
         response.into_reader(),
         &dir,
         &config.file_name,
-        &config.sha256,
+        Some(config.sha256.as_str()).filter(|h| !h.is_empty()),
         MAX_BYTES,
     )
 }
@@ -194,11 +210,12 @@ pub fn load(path: &Path) -> Result<Option<Config>, String> {
     }
 }
 
-/// The configuration read once at the first use (restart the launcher to read it again).
-fn read_once() -> &'static Result<Option<Config>, String> {
-    static CONFIG: OnceLock<Result<Option<Config>, String>> = OnceLock::new();
+/// The configuration read once at the first use (restart the launcher to read it again): the
+/// file's, or the built-in one when there is no file.
+fn read_once() -> &'static Result<Config, String> {
+    static CONFIG: OnceLock<Result<Config, String>> = OnceLock::new();
     CONFIG.get_or_init(|| {
-        let result = load(&config_path());
+        let result = load(&config_path()).map(|file| file.unwrap_or_else(default_config));
         if let Err(error) = &result {
             eprintln!("Helium Companion Mod button hidden: {error}");
         }
@@ -206,9 +223,9 @@ fn read_once() -> &'static Result<Option<Config>, String> {
     })
 }
 
-/// The configuration: none when there is no file, or when the file is wrong (see [`problem`]).
+/// The configuration the button uses: none only when the file is wrong (see [`problem`]).
 pub fn configured() -> Option<&'static Config> {
-    read_once().as_ref().ok().and_then(Option::as_ref)
+    read_once().as_ref().ok()
 }
 
 /// What is wrong with `companion-mod.json`, when it exists and cannot be used, so the page can say
@@ -234,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn a_configuration_needs_a_plain_jar_name_an_https_link_and_a_sha256() {
+    fn a_configuration_needs_a_plain_jar_name_an_https_link_and_a_valid_or_empty_sha256() {
         let ok = parse(&json("")).unwrap();
         assert_eq!(ok.button, "Download Companion Mod");
         assert_eq!(ok.file_name, "helium-companion.jar");
@@ -259,8 +276,18 @@ mod tests {
             let error = parse(&bad).unwrap_err();
             assert!(error.contains(why), "{bad} -> {error}");
         }
-        // The description may be left out.
+        // The description and the hash may be left out (no hash: the download is not checked).
         assert!(parse(&json("").replace(r#""description":"d","#, "")).is_ok());
+        let unchecked = parse(&json("").replace(&"ab".repeat(32), "")).unwrap();
+        assert_eq!(unchecked.sha256, "");
+        // What the button does without a file.
+        let built_in = default_config();
+        assert_eq!(built_in.file_name, "26.4.jar");
+        assert!(built_in.sha256.is_empty());
+        assert_eq!(
+            direct_url(&built_in.url),
+            "https://drive.usercontent.google.com/download?id=18QOtEET8Wwe1z48Hk1M7a6e42USXUwSm&export=download&confirm=t"
+        );
     }
 
     #[test]
@@ -290,41 +317,40 @@ mod tests {
         let dir = tmp.path();
         // The right file is saved, replacing an older one, and no .part is left.
         fs::write(dir.join("m.jar"), b"old").unwrap();
-        let saved = save_verified(JAR, dir, "m.jar", &sha(JAR), 1000).unwrap();
+        let saved = save_verified(JAR, dir, "m.jar", Some(&sha(JAR)), 1000).unwrap();
         assert_eq!(fs::read(&saved).unwrap(), JAR);
         assert!(!dir.join("m.jar.part").exists());
         // Another file with that name is refused and the saved one stays.
         let other = b"PK\x03\x04 something else";
-        let error = save_verified(&other[..], dir, "m.jar", &sha(JAR), 1000).unwrap_err();
+        let error = save_verified(&other[..], dir, "m.jar", Some(&sha(JAR)), 1000).unwrap_err();
         assert!(error.contains("checksum"), "{error}");
         assert_eq!(fs::read(dir.join("m.jar")).unwrap(), JAR);
         assert!(!dir.join("m.jar.part").exists());
         // A web page (a Drive page for a file that is not shared) is named as one.
         let page = b"<!DOCTYPE html><html>Sign in</html>";
-        let error = save_verified(&page[..], dir, "n.jar", &sha(page), 1000).unwrap_err();
+        let error = save_verified(&page[..], dir, "n.jar", Some(&sha(page)), 1000).unwrap_err();
         assert!(error.contains("did not give a JAR"), "{error}");
         assert!(!dir.join("n.jar").exists() && !dir.join("n.jar.part").exists());
+        // With no hash the file is kept as it comes, if it is a JAR; a page still is not.
+        let unchecked = save_verified(&other[..], dir, "u.jar", None, 1000).unwrap();
+        assert_eq!(fs::read(unchecked).unwrap(), other);
+        assert!(save_verified(&page[..], dir, "v.jar", None, 1000).is_err());
+        assert!(!dir.join("v.jar").exists() && !dir.join("v.jar.part").exists());
         // Too large, and empty.
-        let error = save_verified(JAR, dir, "n.jar", &sha(JAR), 4).unwrap_err();
+        let error = save_verified(JAR, dir, "n.jar", Some(&sha(JAR)), 4).unwrap_err();
         assert!(error.contains("larger"), "{error}");
-        assert!(save_verified(&b""[..], dir, "n.jar", &sha(b""), 1000).is_err());
+        assert!(save_verified(&b""[..], dir, "n.jar", Some(&sha(b"")), 1000).is_err());
         assert!(!dir.join("n.jar").exists() && !dir.join("n.jar.part").exists());
     }
 
     #[test]
-    fn the_example_file_is_refused_until_its_hash_is_filled_in_and_then_works() {
+    fn the_example_file_is_the_built_in_button_and_takes_a_hash() {
         let example = include_str!("../companion-mod.example.json");
-        let error = parse(example).unwrap_err();
-        assert!(error.contains("sha256"), "{error}");
+        let config = parse(example).unwrap();
+        assert_eq!(config, default_config());
         let hash = "0123456789abcdef".repeat(4);
-        let filled = example.replace("PUT-THE-64-DIGIT-SHA-256-OF-THE-REAL-26.4.jar-HERE", &hash);
-        let config = parse(&filled).unwrap();
-        assert_eq!(config.file_name, "26.4.jar");
-        assert_eq!(config.sha256, hash);
-        assert_eq!(
-            direct_url(&config.url),
-            "https://drive.usercontent.google.com/download?id=18QOtEET8Wwe1z48Hk1M7a6e42USXUwSm&export=download&confirm=t"
-        );
+        let filled = example.replace(r#""sha256": """#, &format!(r#""sha256": "{hash}""#));
+        assert_eq!(parse(&filled).unwrap().sha256, hash);
     }
 
     #[test]

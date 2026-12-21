@@ -1002,4 +1002,53 @@ mod tests {
         );
         assert_eq!(waiting, None);
     }
+
+    /// The optional "Choose a JAR file…" next to the folder picker: a file dialog (a folder dialog
+    /// shows only folders, and one dialog cannot be both). The JAR stands for the game folder it
+    /// sits in; a JAR with no game folder around it is explained, not saved.
+    pub(crate) fn choose_jar(&mut self, cx: &mut Context<Self>) {
+        let setup = self.pending_setup.clone();
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await {
+                if let Some(path) = paths.pop() {
+                    let _ = this.update(cx, |this, cx| {
+                        if setup != this.pending_setup {
+                            return;
+                        }
+                        let folder = match horizon_launcher::minecraft_folder::from_jar(&path) {
+                            Ok(folder) => folder,
+                            Err(problem) => {
+                                use horizon_launcher::minecraft_folder::JarProblem;
+                                crate::glass_toast::say(match problem {
+                                    JarProblem::NotAJar => {
+                                        tr("That is not a JAR file. Choose a .jar file.").to_string()
+                                    }
+                                    JarProblem::Incomplete { version, missing } => trf(
+                                        "{version}.jar is not a whole installation. Missing: {missing}. Choose a JAR inside a complete .minecraft/versions folder, or the folder itself. Downloading the missing files needs a Microsoft account that owns Java Edition.",
+                                        &[("version", &version), ("missing", &missing.join(", "))],
+                                    ),
+                                });
+                                cx.notify();
+                                return;
+                            }
+                        };
+                        this.settings.minecraft_dir = Some(folder);
+                        this.save_settings();
+                        if setup.is_some() {
+                            this.cancel_sign_in();
+                            this.resume_setup(backend::MinecraftFrom::Install);
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
 }

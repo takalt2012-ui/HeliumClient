@@ -103,19 +103,29 @@ impl Launcher {
         )
     }
 
-    fn owner_alternative(&self, state: Shown, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn owner_alternative(&self, state: Shown, cx: &mut Context<Self>) -> Option<Div> {
         if self.pending_setup.is_none() {
-            return Some(self.offline_button("owner-offline", cx).mt(px(12.)));
+            return Some(div().child(self.offline_button("owner-offline", cx).mt(px(12.))));
         }
         matches!(state, Shown::Idle | Shown::Error(_)).then(|| {
-            button(
+            let folder = button(
                 "setup-folder",
                 "Use an existing Minecraft folder",
                 Kind::Secondary,
                 &self.theme,
             )
-            .mt(px(12.))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_folder(cx)))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_folder(cx)));
+            // Optional: a folder dialog shows only folders, so a JAR has its own file dialog.
+            let jar = button("setup-jar", "Choose a JAR file…", Kind::Ghost, &self.theme)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_jar(cx)));
+            div()
+                .mt(px(12.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(folder)
+                .child(jar)
         })
     }
 
@@ -129,27 +139,10 @@ impl Launcher {
         use horizon_launcher::minecraft_versions::TRIAL_PAGE;
 
         let t = self.theme;
-        let download = button(
-            "trial-download",
-            "Proceed with download",
-            Kind::Secondary,
-            &t,
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            if this.asking_owner() {
-                this.close_owner_screen();
-                cx.notify();
-            }
-
-            std::thread::spawn(|| {
-                if let Err(error) = download_trial_client_jar() {
-                    eprintln!("Helium trial download failed: {error}");
-                }
-            });
-        }));
         let details = button("trial-details", "Trial details", Kind::Ghost, &t)
             .on_click(|_, _, cx| cx.open_url(TRIAL_PAGE));
-        // The Companion Mod download, only when companion-mod.json configures it.
+        // The Companion Mod download: built in, or as companion-mod.json sets it. It replaces the old
+        // "Proceed with download" button; `download_trial_client_jar` stays below, unchanged.
         let companion = horizon_launcher::companion_mod::configured().map(|config| {
             let label = config.button.clone();
             button("companion-mod-download", label, Kind::Secondary, &t).on_click(cx.listener(
@@ -164,7 +157,11 @@ impl Launcher {
                         ));
                         match horizon_launcher::companion_mod::download(config) {
                             Ok(path) => crate::glass_toast::say(trf(
-                                "Saved {name} to your Downloads folder.",
+                                if config.sha256.is_empty() {
+                                    "Saved {name} to your Downloads folder. It was not checked against a hash."
+                                } else {
+                                    "Saved {name} to your Downloads folder."
+                                },
                                 &[("name", &path.display().to_string())],
                             )),
                             Err(error) => crate::glass_toast::say(error),
@@ -182,7 +179,7 @@ impl Launcher {
             .child(
                 text(theme::UI)
                     .text_color(t.ink)
-                    .child(tr("Download the Minecraft 26.4 client JAR directly. The file will be saved to your Downloads folder.")),
+                    .child(tr("Download the companion mod. The file will be saved to your Downloads folder.")),
             )
             .child(
                 div()
@@ -190,9 +187,8 @@ impl Launcher {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.))
-                    .child(download)
-                    .child(details)
-                    .children(companion),
+                    .children(companion)
+                    .child(details),
             )
             .children(horizon_launcher::companion_mod::problem().map(|problem| {
                 text(theme::CAPTION)
@@ -747,6 +743,9 @@ impl Launcher {
 
 /// Downloads the Minecraft 26.4 client JAR from Prism metadata and verifies
 /// its SHA-1 checksum before saving it in the user's Downloads folder.
+/// No button calls it since the Companion Mod button replaced "Proceed with download"; it is
+/// kept whole for when it is wanted again.
+#[allow(dead_code)]
 fn download_trial_client_jar() -> Result<std::path::PathBuf, String> {
     use serde::Deserialize;
     use sha1::{Digest, Sha1};
