@@ -14,7 +14,16 @@ struct Group {
     switches: &'static [(&'static str, &'static str)],
 }
 const EXTRAS: &str = "horizon-extras.txt";
+/// The switch that lists this player as a Helium player (the H beside the name in the tab list).
+pub const PRESENCE: &str = "heliumPresence";
+/// Switches that are on until the file says otherwise. A missing key reads as off for the rest.
+const DEFAULT_ON: &[&str] = &[PRESENCE];
 const GROUPS: &[Group] = &[
+    Group {
+        title: "Helium",
+        file: EXTRAS,
+        switches: &[(PRESENCE, "Show me as a Helium player")],
+    },
     Group {
         title: "HUD",
         file: EXTRAS,
@@ -154,6 +163,22 @@ fn read(path: &Path) -> io::Result<String> {
     }
 }
 
+/// The value a settings file gives a key (the last line wins), or none.
+fn value_in(source: &str, key: &str) -> Option<bool> {
+    source
+        .lines()
+        .rev()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim() == "true")
+}
+
+/// Whether one switch of the extras file is on, with its default when the file is silent.
+pub fn enabled(key: &str) -> Result<bool, String> {
+    let extras = read(&backend::game_home().join(EXTRAS)).map_err(|e| e.to_string())?;
+    Ok(value_in(&extras, key).unwrap_or(DEFAULT_ON.contains(&key)))
+}
+
 pub fn list() -> Result<Value, String> {
     let home = backend::game_home();
     let extras = read(&home.join(EXTRAS)).map_err(|e| e.to_string())?;
@@ -166,12 +191,7 @@ pub fn list() -> Result<Value, String> {
             &options
         };
         for &(key, label) in group.switches {
-            let enabled = source
-                .lines()
-                .rev()
-                .filter_map(|l| l.split_once(':'))
-                .find(|(k, _)| k.trim() == key)
-                .is_some_and(|(_, v)| v.trim() == "true");
+            let enabled = value_in(source, key).unwrap_or(DEFAULT_ON.contains(&key));
             rows.push(
                 json!({"key":key,"label":tr(label),"group":tr(group.title),"enabled":enabled}),
             );
@@ -192,7 +212,8 @@ pub fn set(key: &str, value: &str) -> Result<(), String> {
     fs::create_dir_all(&home).map_err(|e| e.to_string())?;
     let dir = cap_std::fs::Dir::open_ambient_dir(&home, cap_std::ambient_authority())
         .map_err(|e| e.to_string())?;
-    let registry = Registry::open().map_err(|e| format!("Could not open game settings lock ({e:?})."))?;
+    let registry =
+        Registry::open().map_err(|e| format!("Could not open game settings lock ({e:?})."))?;
     let _claim = registry
         .lock(&dir, LockMode::Exclusive)
         .map_err(|e| format!("Close the game before changing its settings ({e:?})."))?;
@@ -229,4 +250,25 @@ pub fn uninstall_preflight() -> Result<(), String> {
             .map_err(|_| "Close all running Helium games before uninstalling.".to_owned())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presence_is_on_until_the_file_turns_it_off_and_other_switches_are_off() {
+        assert_eq!(value_in("", PRESENCE), None);
+        assert!(value_in("", PRESENCE).unwrap_or(DEFAULT_ON.contains(&PRESENCE)));
+        assert!(!value_in("", "hudFps").unwrap_or(DEFAULT_ON.contains(&"hudFps")));
+        assert_eq!(
+            value_in("heliumPresence:false\nhudFps:true", PRESENCE),
+            Some(false)
+        );
+        // The last line wins, as the game's parser does.
+        assert_eq!(
+            value_in("heliumPresence:false\nheliumPresence:true", PRESENCE),
+            Some(true)
+        );
+    }
 }

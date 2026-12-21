@@ -1,4 +1,4 @@
-//! Local wardrobe, shared with the desktop skin library (helium/party/skins.mjs).
+//! Local Wardrobe library, shared with the desktop skin library (helium/party/skins.mjs).
 use super::{helium_skin, Accounts};
 use crate::{backend, i18n::tr, instances::read_capped};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -275,7 +275,7 @@ fn change_local(dir: &Path, player: &str, change: Change) -> Result<(), String> 
 pub fn change(player: &str, change: Change) -> Result<Option<serde_json::Value>, String> {
     let accounts = Accounts::load();
     if accounts.playing().map_or("local", |a| a.uuid.as_str()) != player {
-        return Err(tr("The selected player changed. Reopen Wardrove.").into());
+        return Err(tr("The selected player changed. Reopen Wardrobe.").into());
     }
     let dir = root();
     match change {
@@ -294,7 +294,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wardrove_uses_existing_library_and_keeps_profiles_and_slots_independent() {
+    fn wardrobe_uses_existing_library_and_keeps_profiles_and_slots_independent() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let file = dir.join("new.png");

@@ -2,16 +2,26 @@
 //! One bounded worker per connection. Locally saved textures expire from the directory.
 use crate::{auth, wardrove};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     io::Read,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 type Look = (u64, Arc<Vec<u8>>);
-type ResultBatch = Result<(Vec<(u128, Look)>, bool), ()>;
+/// What one round trip brought back: the nearby players' looks, whether our own was accepted,
+/// and which of the nearby players are Helium clients that chose to be seen.
+struct Batch {
+    looks: Vec<(u128, Look)>,
+    published: bool,
+    present: Vec<u128>,
+}
+type ResultBatch = Result<Batch, ()>;
 struct Request {
     ids: Vec<u128>,
+    /// Everyone asked about for presence: the nearby players and the whole player list.
+    seen: Vec<u128>,
+    visible: bool,
     result: mpsc::Receiver<ResultBatch>,
 }
 #[derive(Default)]
@@ -20,7 +30,13 @@ pub struct Directory {
     after: Option<Instant>,
     publish_after: Option<Instant>,
     cursor: usize,
+    seen_cursor: usize,
+    /// Whether the directory last accepted us as visible (so that hiding withdraws us at once).
+    announced: bool,
     pub looks: HashMap<u128, Look>,
+    /// Players the directory lists as Helium clients, ourselves once it accepted us. A custom
+    /// skin or cape never puts anyone here: only a client's own say-so, kept for minutes.
+    pub present: HashSet<u128>,
 }
 fn origin() -> Option<String> {
     let value = std::env::var("HELIUM_NETWORK_ORIGIN")
@@ -60,7 +76,30 @@ enum Publish {
     Verified(Arc<auth::AuthSession>),
     Offline(String),
 }
-fn publish_look(agent: &ureq::Agent, origin: &str, publish: &Publish, bytes: &[u8]) -> bool {
+/// The ids of a `/wardrove/present/` answer: whole 16-byte ids, each one asked for, none twice.
+fn parse_present(buf: &[u8], asked: &[u128]) -> Result<Vec<u128>, ()> {
+    if buf.len() % 16 != 0 {
+        return Err(());
+    }
+    let mut present = Vec::new();
+    for id in buf.chunks_exact(16) {
+        let id = u128::from_be_bytes(id.try_into().unwrap());
+        if !asked.contains(&id) || present.contains(&id) {
+            return Err(());
+        }
+        present.push(id);
+    }
+    Ok(present)
+}
+/// Say who we are: our look (empty: just that we are a Helium client), and whether others may
+/// show us as one. Hidden with an empty look withdraws us.
+fn publish_look(
+    agent: &ureq::Agent,
+    origin: &str,
+    publish: &Publish,
+    bytes: &[u8],
+    visible: bool,
+) -> bool {
     let response = match agent.post(&format!("{origin}/wardrove/challenge")).call() {
         Ok(response) => response,
         Err(_) => return false,
@@ -89,17 +128,29 @@ fn publish_look(agent: &ureq::Agent, origin: &str, publish: &Publish, bytes: &[u
         .put(&format!("{origin}{path}"))
         .set("X-Helium-Player", name)
         .set("X-Helium-Challenge", &challenge)
+        .set("X-Helium-Visible", if visible { "1" } else { "0" })
         .send_bytes(bytes)
         .is_ok()
 }
-fn transfer_at(origin: &str, ids: &[u128], publish: Option<Publish>) -> ResultBatch {
+fn transfer_at(
+    origin: &str,
+    ids: &[u128],
+    seen: &[u128],
+    publish: Option<Publish>,
+    visible: bool,
+) -> ResultBatch {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(6))
         .build();
     let published = publish.is_some_and(|publish| {
-        let bytes = wardrove::outfit();
-        wardrove::valid(&bytes) && publish_look(&agent, origin, &publish, &bytes)
+        let outfit = wardrove::outfit();
+        let bytes = if wardrove::valid(&outfit) {
+            outfit
+        } else {
+            Vec::new()
+        };
+        publish_look(&agent, origin, &publish, &bytes, visible)
     });
     let mut looks = Vec::new();
     if !ids.is_empty() {
@@ -132,35 +183,79 @@ fn transfer_at(origin: &str, ids: &[u128], publish: Option<Publish>) -> ResultBa
             rest = remaining;
         }
     }
-    Ok((looks, published))
+    // Presence is best effort: a directory that does not know it yet only shows no marks.
+    let present = if seen.is_empty() {
+        Vec::new()
+    } else {
+        let list = seen
+            .iter()
+            .map(|id| format!("{id:032x}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        agent
+            .get(&format!("{origin}/wardrove/present/{list}"))
+            .call()
+            .map_err(|_| ())
+            .and_then(|response| read(response, seen.len() * 16))
+            .and_then(|buf| parse_present(&buf, seen))
+            .unwrap_or_default()
+    };
+    Ok(Batch {
+        looks,
+        published,
+        present,
+    })
 }
-fn transfer(ids: &[u128], publish: Option<Publish>) -> ResultBatch {
+fn transfer(ids: &[u128], seen: &[u128], publish: Option<Publish>, visible: bool) -> ResultBatch {
     let origin = origin().ok_or(())?;
-    transfer_at(&origin, ids, publish)
+    transfer_at(&origin, ids, seen, publish, visible)
 }
 impl Directory {
+    /// Drop what we know of players no longer nearby (`ids`, sorted). We stay listed as present
+    /// only while the directory holds us as visible.
+    /// `ids` are the players nearby (their looks are kept), `seen` everyone in the player list too
+    /// (their presence is kept); both sorted.
+    fn forget_unseen(&mut self, ids: &[u128], seen: &[u128], own: u128) {
+        self.looks.retain(|id, _| ids.binary_search(id).is_ok());
+        let announced = self.announced;
+        self.present
+            .retain(|id| (*id == own && announced) || seen.binary_search(id).is_ok());
+    }
     pub fn tick(
         &mut self,
         nearby: impl Iterator<Item = u128>,
+        listed: impl Iterator<Item = u128>,
         own: u128,
         name: &str,
         session: Option<Arc<auth::AuthSession>>,
+        visible: bool,
     ) {
         let now = Instant::now();
         if let Some(req) = &self.request {
             match req.result.try_recv() {
-                Ok(Ok((looks, published))) => {
+                Ok(Ok(batch)) => {
                     for id in &req.ids {
                         self.looks.remove(id);
                     }
-                    self.looks.extend(looks);
-                    if published {
+                    for id in &req.seen {
+                        self.present.remove(id);
+                    }
+                    self.looks.extend(batch.looks);
+                    self.present.extend(batch.present);
+                    if batch.published {
                         self.publish_after = Some(now + Duration::from_secs(90));
+                        self.announced = req.visible;
+                        if req.visible {
+                            self.present.insert(own);
+                        } else {
+                            self.present.remove(&own);
+                        }
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
                 _ => {
                     self.looks.clear();
+                    self.present.clear();
                     self.after = Some(now + Duration::from_secs(60));
                 }
             }
@@ -173,16 +268,35 @@ impl Directory {
         let mut ids: Vec<_> = nearby.filter(|id| *id != own).collect();
         ids.sort_unstable();
         ids.dedup();
-        self.looks.retain(|id, _| ids.binary_search(id).is_ok());
+        let mut everyone: Vec<_> = ids
+            .iter()
+            .copied()
+            .chain(listed.filter(|id| *id != own))
+            .collect();
+        everyone.sort_unstable();
+        everyone.dedup();
+        self.forget_unseen(&ids, &everyone, own);
+        // Presence is a short answer: ask about up to 64 players, taking turns when more are listed.
+        let mut seen = everyone;
+        if seen.len() > 64 {
+            let start = self.seen_cursor % seen.len();
+            seen.rotate_left(start);
+            self.seen_cursor = start + 64;
+            seen.truncate(64);
+        }
         if !ids.is_empty() {
             let start = self.cursor % ids.len();
             ids.rotate_left(start);
             self.cursor = start + 16;
             ids.truncate(16);
         }
-        let publish = if self.publish_after.is_none_or(|t| t <= now)
-            && (crate::skins::offline_skin().is_some() || crate::skins::offline_cape().is_some())
-        {
+        let has_look =
+            crate::skins::offline_skin().is_some() || crate::skins::offline_cape().is_some();
+        // Say something when the choice changed (see us, or be withdrawn at once), and every
+        // 90 seconds while there is a look to show or we want to be seen.
+        let wanted = visible != self.announced
+            || (self.publish_after.is_none_or(|t| t <= now) && (has_look || visible));
+        let publish = if wanted {
             match session {
                 Some(session) => Some(Publish::Verified(session)),
                 None if !name.is_empty() && own == horizon_protocol::crypto::offline_uuid(name) => {
@@ -198,14 +312,20 @@ impl Directory {
         }
         let (tx, result) = mpsc::channel();
         let requested = ids.clone();
+        let asked = seen.clone();
         if std::thread::Builder::new()
             .name("Helium appearances".into())
             .spawn(move || {
-                let _ = tx.send(transfer(&requested, publish));
+                let _ = tx.send(transfer(&requested, &asked, publish, visible));
             })
             .is_ok()
         {
-            self.request = Some(Request { ids, result });
+            self.request = Some(Request {
+                ids,
+                seen,
+                visible,
+                result,
+            });
         }
     }
 }
@@ -242,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn offline_look_uses_the_challenge_bound_offline_endpoint() {
+    fn helium_offline_look_uses_the_challenge_bound_offline_endpoint() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
@@ -277,6 +397,7 @@ mod tests {
             &origin,
             &Publish::Offline("Offline_Player".into()),
             &look,
+            true,
         ));
         let request = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let head_end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
@@ -284,6 +405,103 @@ mod tests {
         assert!(head.starts_with("put /wardrove/offline/look http/1.1\r\n"));
         assert!(head.contains("x-helium-player: offline_player\r\n"));
         assert!(head.contains("x-helium-challenge: helook0123456789abcdef0123456789abcdef\r\n"));
+        assert!(head.contains("x-helium-visible: 1\r\n"));
         assert_eq!(&request[head_end..], look);
+    }
+
+    /// Serves the challenge, then records the publish request; returns the publish request.
+    fn publish_once(visible: bool, bytes: &[u8]) -> Vec<u8> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for i in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                let (status, body): (&str, &[u8]) = if i == 0 {
+                    ("200 OK", b"helook0123456789abcdef0123456789abcdef")
+                } else {
+                    tx.send(request).unwrap();
+                    ("204 No Content", b"")
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(Duration::from_secs(6))
+            .build();
+        assert!(publish_look(
+            &agent,
+            &origin,
+            &Publish::Offline("Offline_Player".into()),
+            bytes,
+            visible,
+        ));
+        rx.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    #[test]
+    fn helium_presence_alone_sends_no_textures_and_hiding_says_so() {
+        for visible in [true, false] {
+            let request = publish_once(visible, &[]);
+            let head_end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+            assert!(head.starts_with("put /wardrove/offline/look http/1.1\r\n"));
+            assert!(head.contains(if visible {
+                "x-helium-visible: 1\r\n"
+            } else {
+                "x-helium-visible: 0\r\n"
+            }));
+            assert!(
+                request[head_end..].is_empty(),
+                "no skin or cape rides along"
+            );
+        }
+    }
+
+    #[test]
+    fn helium_presence_list_holds_only_players_that_were_asked_about_once_each() {
+        let (a, b, c) = (1u128, 2u128, 3u128);
+        let wire = |ids: &[u128]| {
+            ids.iter()
+                .flat_map(|id| id.to_be_bytes())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(parse_present(&wire(&[b, a]), &[a, b, c]), Ok(vec![b, a]));
+        assert_eq!(parse_present(&[], &[a]), Ok(vec![]));
+        // An id nobody asked for would let the service name strangers.
+        assert_eq!(parse_present(&wire(&[9]), &[a, b]), Err(()));
+        assert_eq!(parse_present(&wire(&[a, a]), &[a]), Err(()));
+        assert_eq!(parse_present(&wire(&[a])[..15], &[a]), Err(()));
+    }
+
+    #[test]
+    fn helium_players_who_left_are_forgotten_and_we_stay_listed_only_while_announced() {
+        let own = 7u128;
+        let mut directory = Directory::default();
+        directory.looks.insert(1, keyed(vec![1]));
+        directory.looks.insert(2, keyed(vec![2]));
+        directory.present.extend([1, 2, own]);
+        directory.announced = true;
+        directory.forget_unseen(&[2], &[2, 5], own);
+        assert_eq!(directory.looks.keys().copied().collect::<Vec<_>>(), [2]);
+        // Listed but far away: no look is kept, presence is.
+        directory.present.insert(5);
+        directory.forget_unseen(&[2], &[2, 5], own);
+        assert_eq!(directory.present, HashSet::from([2, 5, own]));
+        // Hidden: the directory no longer lists us, so neither do we.
+        directory.announced = false;
+        directory.forget_unseen(&[2], &[2, 5], own);
+        assert_eq!(directory.present, HashSet::from([2, 5]));
+        // Left the player list: forgotten.
+        directory.forget_unseen(&[2], &[2], own);
+        assert_eq!(directory.present, HashSet::from([2]));
     }
 }

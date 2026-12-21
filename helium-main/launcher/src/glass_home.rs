@@ -1131,7 +1131,7 @@ impl Launcher {
                     menu = menu.child(
                         ui::menu_item(
                             "helium-skins",
-                            tr("Wardrove").into(),
+                            tr("Wardrobe").into(),
                             tr("Manage skins and capes").into(),
                             false,
                             &t,

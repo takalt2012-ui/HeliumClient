@@ -3,6 +3,8 @@
   "helium.nick.own": "Mask my name and skin",
   "helium.nick.others": "Mask other players’ names and skins",
   "helium.worldedit": "WorldEdit selection outlines",
+  "helium.presence": "Show me as a Helium player",
+  "helium.presence.tooltip": "Other Helium players see a small Helium mark by your name in the player list, whether you play with a Microsoft account or an offline profile. It is Helium's own message, not a login: offline profiles are not Microsoft accounts and servers receive nothing. Off, Helium withdraws it at once and you only see others.",
   "helium.extras.mumble": "Mumble positional audio",
   "helium.zoom.settings": "Zoom settings",
   "helium.zoom.settings.tooltip": "Open Helium Companion to change zoom factor, sensitivity, scrolling and hold or toggle mode.",

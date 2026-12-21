@@ -154,7 +154,7 @@ def verify_bundle(app):
         if json.loads(local) != json.loads(profile) or json.loads(profile) != {
             "name": "Alex", "uuid": "36532b5ec4423dbba24cc7e55d0f979a", "online": False,
         }:
-            raise RuntimeError("Offline login did not persist the selected Wardrove profile")
+            raise RuntimeError("Offline login did not persist the selected Wardrobe profile")
         api = json.loads(subprocess.check_output([str(bindir / ("horizon-official" + ext)), "--launch-api"], cwd=home, env=env, timeout=60))
         if (api["client"], api["minecraft"], api["client_version"]) != ("Helium", "26.4", VERSION):
             raise RuntimeError("The bundled game does not identify as the native Helium 26.4 release")

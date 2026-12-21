@@ -403,6 +403,7 @@ struct LayoutCache {
     dimensions: (i32, bool, u32, u64),
     latency: (i32, bool),
     flags: Vec<bool>,
+    marks: Vec<Option<NameMark>>,
     draws: Vec<GuiDraw>,
     insertions: Vec<(usize, Insertion)>,
 }
@@ -475,6 +476,7 @@ impl TabList {
         let language = crate::lang::current();
         let dimensions = (i.screen_width, i.online_mode, i.background, font.epoch());
         let flags: Vec<_> = i.players.iter().map(|p| (i.upside_down)(p.uuid)).collect();
+        let marks: Vec<_> = i.players.iter().map(|p| (i.mark)(p.uuid)).collect();
         let valid = self.cache.as_ref().is_some_and(|c| {
             c.players == i.players
                 && c.board == *i.board
@@ -484,6 +486,7 @@ impl TabList {
                 && c.dimensions == dimensions
                 && c.latency == latency
                 && c.flags == flags
+                && c.marks == marks
                 && match (&c.language, &language) {
                     (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
                     (None, None) => true,
@@ -507,6 +510,7 @@ impl TabList {
                 dimensions,
                 latency,
                 flags,
+                marks,
                 draws,
                 insertions,
             });
@@ -609,6 +613,13 @@ impl TabList {
             rows = (slots + cols - 1) / cols;
         }
         let show_head = i.online_mode;
+        let marks: Vec<_> = players.iter().map(|p| (i.mark)(p.uuid)).collect();
+        // One column for everyone once anyone has a mark, so the names stay aligned.
+        let mark_col = if marks.iter().any(Option::is_some) {
+            9
+        } else {
+            0
+        };
         let width_for_score = match i.objective {
             Some(o) if o.render_type == RenderType::Hearts => 90,
             Some(_) => max_score,
@@ -617,7 +628,7 @@ impl TabList {
         let sw = i.screen_width;
         let head = if show_head { 9 } else { 0 };
         let max_slot_width = sw.saturating_sub(50) / cols;
-        let content_width = head + max_name + width_for_score;
+        let content_width = head + mark_col + max_name + width_for_score;
         let latency_width = latency_width.min(
             max_slot_width
                 .saturating_sub(content_width)
@@ -670,6 +681,7 @@ impl TabList {
             let n = n as i32;
             let (col, row) = (n / rows, n % rows);
             let mut xo = xxo + col * slot_width + col * 5;
+            let row_left = xo;
             let yo = yyo + row * 9;
             out.push(GuiDraw::Fill {
                 x0: xo,
@@ -691,6 +703,18 @@ impl TabList {
                 );
                 xo += 9;
             }
+            if let Some(mark) = marks[n as usize] {
+                for &(x, y, w, h, color) in mark {
+                    out.push(GuiDraw::Fill {
+                        x0: xo + x as i32,
+                        y0: yo + y as i32,
+                        x1: xo + x as i32 + w as i32,
+                        y1: yo + y as i32 + h as i32,
+                        color,
+                    });
+                }
+            }
+            xo += mark_col;
             let spectator = p.game_mode == SPECTATOR;
             out.push(GuiDraw::Text {
                 text: entry.name.clone(),
@@ -726,7 +750,7 @@ impl TabList {
                 }
             }
             if COLLECT_SLOTS {
-                let right = xo - head + slot_width;
+                let right = row_left + slot_width;
                 // On a narrow GUI the vanilla content can run past the row.
                 // Never let a custom paint cover the name or score lane.
                 let content_right = xo
@@ -749,7 +773,7 @@ impl TabList {
             }
             out.push(sprite(
                 ping_sprite(p.latency),
-                xo - head + slot_width - 11,
+                row_left + slot_width - 11,
                 yo,
                 10,
                 8,
@@ -939,6 +963,70 @@ mod tests {
                 "frame {frame}"
             );
         }
+    }
+
+    #[test]
+    fn helium_name_mark_is_drawn_after_the_head_and_shifts_every_name_alike() {
+        const MARK: NameMark = &[(1, 0, 2, 7, 0xFF11_2233)];
+        let font = Font::metrics(&horizon_assets::resource_source::ResourceSource::directory(
+            std::path::PathBuf::from("missing-tab-test-resources"),
+        ));
+        let board = Scoreboard::default();
+        let players = [TabPlayer::new(1, "Alice"), TabPlayer::new(2, "Bob")];
+        let draw = |mark: &dyn Fn(u128) -> Option<NameMark>| {
+            let inputs = TabInputs {
+                players: &players,
+                board: &board,
+                objective: None,
+                screen_width: 400,
+                online_mode: true,
+                gui_ticks: 0,
+                background: 0x20ff_ffff,
+                upside_down: &|_| false,
+                mark,
+            };
+            TabList::default().layout(&inputs, &font)
+        };
+        let name_x = |draws: &[GuiDraw]| -> Vec<i32> {
+            draws
+                .iter()
+                .filter_map(|d| match d {
+                    GuiDraw::Text { x, .. } => Some(*x),
+                    _ => None,
+                })
+                .collect()
+        };
+        let plain = draw(&|_| None);
+        let marked = draw(&|id| (id == 1).then_some(MARK));
+        let fills: Vec<_> = marked
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d,
+                    GuiDraw::Fill {
+                        color: 0xFF11_2233,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(fills.len(), 1, "only the marked player gets the mark");
+        // The mark sits right after the 9-pixel head column; the name starts 9 pixels later,
+        // for the unmarked row too, so the names stay aligned.
+        let after = name_x(&marked);
+        assert_eq!(after.len(), 2);
+        let GuiDraw::Fill { x0, .. } = fills[0] else {
+            unreachable!()
+        };
+        assert_eq!(*x0, after[0] - 9 + 1);
+        assert_eq!(after[0], after[1]);
+        assert!(!plain.iter().any(|d| matches!(
+            d,
+            GuiDraw::Fill {
+                color: 0xFF11_2233,
+                ..
+            }
+        )));
     }
 
     #[test]
