@@ -194,6 +194,11 @@ impl Launcher {
                     .child(details)
                     .children(companion),
             )
+            .children(horizon_launcher::companion_mod::problem().map(|problem| {
+                text(theme::CAPTION)
+                    .text_color(t.muted)
+                    .child(trf("Companion Mod button is off: {problem}", &[("problem", problem)]))
+            }))
             .children(
                 horizon_launcher::companion_mod::configured()
                     .filter(|config| !config.description.is_empty())

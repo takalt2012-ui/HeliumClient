@@ -6,15 +6,8 @@
 //! a SHA-256: a mod is code, so a file whose hash is not the one written in the configuration is
 //! never kept.
 //!
-//! ```json
-//! {
-//!   "button": "Download Companion Mod",
-//!   "description": "The Helium Companion mod, saved to your Downloads folder.",
-//!   "file_name": "helium-companion.jar",
-//!   "url": "https://drive.google.com/file/d/FILE_ID/view?usp=sharing",
-//!   "sha256": "64 hex digits"
-//! }
-//! ```
+//! `companion-mod.example.json` beside the launcher's sources is a ready example, and
+//! `docs/companion-mod.md` says where the file goes and how to get the SHA-256.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -201,18 +194,27 @@ pub fn load(path: &Path) -> Result<Option<Config>, String> {
     }
 }
 
-/// The configuration read once at the first use: no button for no file or an invalid one (the
-/// reason is printed).
+/// The configuration read once at the first use (restart the launcher to read it again).
+fn read_once() -> &'static Result<Option<Config>, String> {
+    static CONFIG: OnceLock<Result<Option<Config>, String>> = OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let result = load(&config_path());
+        if let Err(error) = &result {
+            eprintln!("Helium Companion Mod button hidden: {error}");
+        }
+        result
+    })
+}
+
+/// The configuration: none when there is no file, or when the file is wrong (see [`problem`]).
 pub fn configured() -> Option<&'static Config> {
-    static CONFIG: OnceLock<Option<Config>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            load(&config_path()).unwrap_or_else(|error| {
-                eprintln!("Helium Companion Mod button hidden: {error}");
-                None
-            })
-        })
-        .as_ref()
+    read_once().as_ref().ok().and_then(Option::as_ref)
+}
+
+/// What is wrong with `companion-mod.json`, when it exists and cannot be used, so the page can say
+/// why there is no button.
+pub fn problem() -> Option<&'static str> {
+    read_once().as_ref().err().map(String::as_str)
 }
 
 #[cfg(test)]
@@ -307,6 +309,22 @@ mod tests {
         assert!(error.contains("larger"), "{error}");
         assert!(save_verified(&b""[..], dir, "n.jar", &sha(b""), 1000).is_err());
         assert!(!dir.join("n.jar").exists() && !dir.join("n.jar.part").exists());
+    }
+
+    #[test]
+    fn the_example_file_is_refused_until_its_hash_is_filled_in_and_then_works() {
+        let example = include_str!("../companion-mod.example.json");
+        let error = parse(example).unwrap_err();
+        assert!(error.contains("sha256"), "{error}");
+        let hash = "0123456789abcdef".repeat(4);
+        let filled = example.replace("PUT-THE-64-DIGIT-SHA-256-OF-THE-REAL-26.4.jar-HERE", &hash);
+        let config = parse(&filled).unwrap();
+        assert_eq!(config.file_name, "26.4.jar");
+        assert_eq!(config.sha256, hash);
+        assert_eq!(
+            direct_url(&config.url),
+            "https://drive.usercontent.google.com/download?id=18QOtEET8Wwe1z48Hk1M7a6e42USXUwSm&export=download&confirm=t"
+        );
     }
 
     #[test]
