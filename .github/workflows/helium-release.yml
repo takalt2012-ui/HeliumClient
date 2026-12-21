@@ -1,0 +1,92 @@
+name: Helium development release
+# Publishes the downloads of one successful "Helium desktop builds" run as a GitHub pre-release.
+# Started by hand only: Actions tab > Helium development release > Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ID of a successful 'Helium desktop builds' run (the number in its URL)"
+        required: true
+      tag:
+        description: "New tag for this release, for example dev-26.4.12-1. It must not exist yet."
+        required: true
+permissions:
+  contents: write
+  actions: read
+concurrency: helium-release
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check the run and the tag
+        id: check
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "run_id must be a number"; exit 1; }
+          [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$ ]] || { echo "tag may use letters, digits, . _ - only"; exit 1; }
+          read -r conclusion path sha branch < <(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq '[.conclusion,.path,.head_sha,.head_branch]|@tsv')
+          [[ "$path" == ".github/workflows/desktop.yml" ]] || { echo "Run $RUN_ID is not a Helium desktop builds run"; exit 1; }
+          [[ "$conclusion" == "success" ]] || { echo "Run $RUN_ID did not succeed ($conclusion). No release is published."; exit 1; }
+          if gh release view "$TAG" >/dev/null 2>&1 || [[ -n "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')" ]]; then
+            echo "The tag $TAG already exists. Releases are never overwritten: choose a new tag."; exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+      - name: Download the packages
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          have=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts" --paginate --jq '.artifacts[]|select(.expired|not)|.name')
+          echo "Artifacts in the run:"; echo "$have"
+          # These must exist; a release without them is not published.
+          for need in HeliumClient-Windows-x64 HeliumClient-Windows-x64-Standalone HeliumClient-macOS-AppleSilicon HeliumClient-Linux-AppImage; do
+            grep -qx "$need" <<<"$have" || { echo "Missing required artifact $need. No release is published."; exit 1; }
+          done
+          # These are added when the run has them (Intel macOS, Linux archive, .deb, .rpm).
+          for name in $have; do
+            case $name in
+              HeliumClient-Windows-x64|HeliumClient-Windows-x64-Standalone|HeliumClient-macOS-AppleSilicon|HeliumClient-macOS-Intel|HeliumClient-Linux-AppImage|HeliumClient-Linux-x64-Archive|HeliumClient-Linux-DEB|HeliumClient-Linux-RPM)
+                gh run download "$RUN_ID" -n "$name" -D "dl/$name";;
+            esac
+          done
+      - name: Collect the files people should download
+        run: |
+          set -euo pipefail
+          mkdir release
+          pick() { for f in "$@"; do [[ -f $f ]] && cp "$f" release/; done; return 0; }
+          pick dl/HeliumClient-Windows-x64/HeliumClient-windows-x64-setup.exe dl/HeliumClient-Windows-x64/HeliumClient-windows-x64.zip
+          pick dl/HeliumClient-Windows-x64-Standalone/HeliumClient-Windows-x64.exe
+          pick dl/HeliumClient-macOS-AppleSilicon/HeliumClient-macos-arm64.pkg
+          pick dl/HeliumClient-macOS-Intel/HeliumClient-macos-x64.pkg
+          pick dl/HeliumClient-Linux-AppImage/HeliumClient-Linux-x86_64.AppImage
+          pick dl/HeliumClient-Linux-x64-Archive/HeliumClient-linux-x64.tar.gz
+          pick dl/HeliumClient-Linux-DEB/HeliumClient-Linux-amd64.deb dl/HeliumClient-Linux-RPM/HeliumClient-Linux-x86_64.rpm
+          for need in HeliumClient-windows-x64-setup.exe HeliumClient-Windows-x64.exe HeliumClient-macos-arm64.pkg HeliumClient-Linux-x86_64.AppImage; do
+            [[ -f release/$need ]] || { echo "Missing $need. No release is published."; exit 1; }
+          done
+          (cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Publish the pre-release
+        env:
+          SHA: ${{ steps.check.outputs.sha }}
+          BRANCH: ${{ steps.check.outputs.branch }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<NOTES
+          **Development build, not a stable release.** Built from commit \`${SHA:0:7}\` on \`$BRANCH\`
+          ([workflow run $RUN_ID](https://github.com/$GH_REPO/actions/runs/$RUN_ID)).
+
+          | You use | Download |
+          |---|---|
+          | Windows | \`HeliumClient-windows-x64-setup.exe\` (installer). \`HeliumClient-Windows-x64.exe\` is the launcher on its own; the \`.zip\` is the portable full package. |
+          | macOS, Apple Silicon (M1 and newer) | \`HeliumClient-macos-arm64.pkg\` |
+          | macOS, Intel | \`HeliumClient-macos-x64.pkg\` (only when it is listed) |
+          | Linux | \`HeliumClient-Linux-x86_64.AppImage\` (make it executable, then run it), or the \`.deb\` / \`.rpm\` / \`.tar.gz\` when listed |
+
+          \`SHA256SUMS.txt\` lists the checksums. These builds are not signed or notarized.
+          NOTES
+          gh release create "$TAG" release/* --target "$SHA" --prerelease --title "Helium development build $TAG (${SHA:0:7})" --notes-file notes.md

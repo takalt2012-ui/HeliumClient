@@ -6,7 +6,9 @@ If the Windows launcher exits during startup, its error dialog gives the startup
 
 On Apple Silicon, open `HeliumClient-macos-arm64.pkg` and follow Installer. Open **Helium Client** from Applications. The app uses an ad hoc signature. The installer has no Developer ID signature or Apple notarization.
 
-On Linux x86-64, extract the complete archive and run `./HeliumClient`. If you use a portable Windows or macOS ZIP, extract it completely before opening the executable or app.
+On Intel Macs, open `HeliumClient-macos-x64.pkg` instead. It is a separate build for x86_64; the Apple Silicon package does not run on Intel Macs and the other way round.
+
+On Linux x86-64, the easiest way is `HeliumClient-Linux-x86_64.AppImage`: make it executable (`chmod +x`) and run it. It needs FUSE 2 (`libfuse2` on Debian and Ubuntu, `fuse-libs` on Fedora); without it, run `APPIMAGE_EXTRACT_AND_RUN=1 ./HeliumClient-Linux-x86_64.AppImage`. It is built on Ubuntu 24.04, so a distribution with an older glibc than 2.39 cannot run it, and it still needs the graphics, ALSA, X11/Wayland, Vulkan and fontconfig libraries listed below. It does not update itself: download the new file. `.deb` (Debian, Ubuntu, Mint) and `.rpm` (Fedora) packages may be offered as extra downloads; they install into `/opt/helium-client` and add a `helium-client` command. Otherwise extract the complete archive and run `./HeliumClient`. If you use a portable Windows or macOS ZIP, extract it completely before opening the executable or app.
 
 Choose the Helium instance and press **Play**. Helium finds Minecraft Java Edition 26.4 and Java 25 or sets them up on first use. Existing prepared resources can be selected using `HORIZON_RESOURCES`. Microsoft sign-in uses Helium’s bundled public application ID. You can override it in **Connections** or through `HORIZON_MSA_CLIENT_ID`. The Versions page gets signed Helium game packages from [heliumversions](https://github.com/GxpixamoDev/heliumversions/releases).
 
@@ -21,6 +23,14 @@ From `helium-main/`, run `bash helium/desktop/build-native` on the target OS wit
 The script puts the native binaries in `native/`. On Linux run `bash helium/build-companion-linux` to build the portable Helium mod and its shared WebAssembly standard library. Copy `helium_companion.hmod` and `horizon-wasm-std.wasm` from `target/local-linux/` into each platform’s `native/` folder. All platforms must use artifacts from the same source revision.
 
 To assemble a download locally, use Python 3.11+, Rust, Node.js and npm. Run `python helium/desktop/package.py NATIVE_OUTPUTS DOWNLOAD_DIRECTORY` from the `helium-main` folder on the target operating system. The native output directory layout matches the build workflow’s artifacts. macOS packaging uses Xcode command line tools and `pkgbuild`. Windows packaging uses Inno Setup 7. Set `ISCC` to its `ISCC.exe` path or add it to PATH.
+
+## Download names and releases
+
+Each workflow run publishes these artifacts: `HeliumClient-Windows-x64` (installer, zip and the other Windows files), `HeliumClient-Windows-x64-Standalone` (only `HeliumClient-Windows-x64.exe`, the launcher on its own; the full package stays the fallback), `HeliumClient-macOS-AppleSilicon`, `HeliumClient-macOS-Intel`, `HeliumClient-Linux-AppImage`, `HeliumClient-Linux-DEB`, `HeliumClient-Linux-RPM` and `HeliumClient-Linux-x64-Archive`. The Intel macOS build, `.deb` and `.rpm` do not fail the run if they fail.
+
+To publish a development release, run **Helium development release** from the Actions tab with the ID of a successful **Helium desktop builds** run and a new tag. It creates a pre-release, never overwrites an existing tag and publishes nothing when a required package is missing. Share that release's link.
+
+The Intel build downloads Node.js from nodejs.org and checks it against nodejs.org's own checksum list until its hash is pinned in `package.py` (the build log prints the hash).
 
 ## Licenses
 

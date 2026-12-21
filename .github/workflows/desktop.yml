@@ -51,14 +51,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        # macos-15 is Apple Silicon (arm64); macos-15-intel is Intel (x86_64). The Intel build is
+        # new and does not fail the run until it has passed once.
+        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
         part: ${{ fromJSON(contains(github.event.head_commit.message, 'Helium-Game-Run:') && '["launcher"]' || '["game","launcher"]') }}
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-15-intel' }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check the runner's architecture
+        if: runner.os == 'macOS'
+        run: |
+          expected=${{ matrix.os == 'macos-15-intel' && 'x86_64' || 'arm64' }}
+          [[ "$(uname -m)" == "$expected" ]] || { echo "Expected $expected, got $(uname -m)"; exit 1; }
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: 1.100.0
@@ -107,8 +115,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+        include:
+          - {os: ubuntu-24.04, artifact: HeliumClient-Linux-x64-Archive}
+          - {os: windows-2025, artifact: HeliumClient-Windows-x64}
+          - {os: macos-15, artifact: HeliumClient-macOS-AppleSilicon}
+          - {os: macos-15-intel, artifact: HeliumClient-macOS-Intel}
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -158,7 +172,8 @@ jobs:
         with:
           github-token: ${{ github.token }}
           run-id: ${{ steps.inputs.outputs.run || github.run_id }}
-          pattern: ${{ matrix.os }}-*
+          # Exactly this runner's game and launcher: "macos-15-*" would also match macos-15-intel.
+          pattern: ${{ matrix.os }}-{game,launcher}
           path: helium-main/native
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -192,10 +207,133 @@ jobs:
         run: python3 helium/desktop/verify_installer.py downloads/HeliumClient-windows-x64-setup.exe
       - name: Install and launch on macOS
         if: runner.os == 'macOS'
-        run: python3 helium/desktop/verify_installer.py downloads/HeliumClient-macos-arm64.pkg
+        run: python3 helium/desktop/verify_installer.py downloads/HeliumClient-macos-*.pkg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: HeliumClient-${{ matrix.os }}
+          name: ${{ matrix.artifact }}
           path: helium-main/downloads/
           if-no-files-found: error
+          retention-days: 14
+  # The launcher on its own: the one file from the Windows launcher build, renamed. The full
+  # package above stays as the fallback. Whether every feature works without the files around it
+  # has not been tested; this job only checks that the file starts.
+  windows-standalone:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: windows-2025
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-2025-launcher
+          path: native
+      - name: Rename and check
+        run: |
+          mkdir standalone
+          cp native/helium-launcher-native.exe standalone/HeliumClient-Windows-x64.exe
+          export HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/standalone-home" HORIZON_LAUNCHER_NO_SELF_UPDATE=1
+          out=$(./standalone/HeliumClient-Windows-x64.exe --version)
+          echo "$out"
+          grep -qi helium <<<"$out"
+          ls -l standalone
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: HeliumClient-Windows-x64-Standalone
+          path: standalone/HeliumClient-Windows-x64.exe
+          if-no-files-found: error
+          retention-days: 14
+  # Linux AppImage, built from the Linux archive and started on the runner.
+  linux-appimage:
+    needs: package
+    if: ${{ !cancelled() && needs.package.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: helium-main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: HeliumClient-Linux-x64-Archive
+          path: helium-main/archive
+      - name: Build the AppImage
+        run: bash helium/desktop/linux_appimage.sh archive/HeliumClient-linux-x64.tar.gz appimage
+      - name: Install the libraries the launcher needs and FUSE 2
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y libxkbcommon-x11-0 libx11-xcb1 libasound2t64 libfontconfig1 libvulkan1 libwayland-client0 libfuse2t64
+      - name: Start the AppImage (mounted with FUSE, then extracted)
+        run: |
+          set -euo pipefail
+          app=$PWD/appimage/HeliumClient-Linux-x86_64.AppImage
+          test -x "$app"
+          export HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/ai-home" HORIZON_HOME="$RUNNER_TEMP/ai-game" XDG_DATA_HOME="$RUNNER_TEMP/ai-xdg" XDG_CONFIG_HOME="$RUNNER_TEMP/ai-xdg"
+          check() { grep -qi helium <<<"$1" && grep -q 26.4.12 <<<"$1"; }
+          out=$("$app" --version); echo "FUSE: $out"; check "$out"
+          out=$(APPIMAGE_EXTRACT_AND_RUN=1 "$app" --version); echo "extract-and-run: $out"; check "$out"
+      - name: Start it in other distributions' containers (informational)
+        continue-on-error: true
+        run: |
+          set +e
+          for image in fedora:latest debian:12; do
+            case $image in
+              fedora*) install="dnf install -y libxkbcommon-x11 libxcb alsa-lib fontconfig vulkan-loader libwayland-client";;
+              *) install="apt-get update -qq && apt-get install -y -qq libxkbcommon-x11-0 libx11-xcb1 libasound2 libfontconfig1 libvulkan1 libwayland-client0";;
+            esac
+            if docker run --rm -v "$PWD/appimage:/a:ro" "$image" bash -c "$install >/dev/null 2>&1; APPIMAGE_EXTRACT_AND_RUN=1 HORIZON_LAUNCHER_HOME=/tmp/h /a/HeliumClient-Linux-x86_64.AppImage --version"; then
+              echo "RESULT $image: starts"
+            else
+              echo "RESULT $image: did not start"
+            fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: HeliumClient-Linux-AppImage
+          path: helium-main/appimage/HeliumClient-Linux-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 14
+  # Optional .deb and .rpm. A failure here never fails the run.
+  linux-packages:
+    needs: package
+    if: ${{ !cancelled() && needs.package.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: helium-main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: HeliumClient-Linux-x64-Archive
+          path: helium-main/archive
+      - run: sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install -y rpm
+      - run: python3 helium/desktop/linux_packages.py archive/HeliumClient-linux-x64.tar.gz packages
+      - name: Inspect both packages
+        run: |
+          dpkg-deb -I packages/HeliumClient-Linux-amd64.deb
+          rpm -qpi packages/HeliumClient-Linux-x86_64.rpm
+          rpm -qpl packages/HeliumClient-Linux-x86_64.rpm | head -20
+      - name: Install the .deb and start it
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install -y ./packages/HeliumClient-Linux-amd64.deb
+          HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/deb-home" HORIZON_LAUNCHER_NO_SELF_UPDATE=1 helium-client --version | tee /dev/stderr | grep -qi helium
+      - name: Install the .rpm on Fedora and start it
+        run: |
+          docker run --rm -v "$PWD/packages:/p:ro" fedora:latest bash -c 'dnf install -y /p/HeliumClient-Linux-x86_64.rpm >/dev/null && HORIZON_LAUNCHER_HOME=/tmp/h HORIZON_LAUNCHER_NO_SELF_UPDATE=1 helium-client --version' | tee /dev/stderr | grep -qi helium
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: HeliumClient-Linux-DEB
+          path: helium-main/packages/HeliumClient-Linux-amd64.deb
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: HeliumClient-Linux-RPM
+          path: helium-main/packages/HeliumClient-Linux-x86_64.rpm
           retention-days: 14

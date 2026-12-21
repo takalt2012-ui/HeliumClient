@@ -24,7 +24,16 @@ RUNTIMES = {
     ("Linux", "x86_64"): ("linux-x64.tar.xz", "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"),
     ("Windows", "amd64"): ("win-x64.zip", "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"),
     ("Darwin", "arm64"): ("darwin-arm64.tar.gz", "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"),
+    # Intel Macs. No hash is pinned yet: node_runtime() then checks the archive against the
+    # SHASUMS256.txt that nodejs.org publishes for the same version, and prints the hash to pin.
+    ("Darwin", "x86_64"): ("darwin-x64.tar.gz", None),
 }
+
+def platform_label(system, machine):
+    """The platform name in download file names and in the launcher update feed."""
+    if system == "Darwin":
+        return "macos-arm64" if machine in ("arm64", "aarch64") else "macos-x64"
+    return {"Windows": "windows-x64", "Linux": "linux-x64"}[system]
 
 def copy(source, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -35,8 +44,15 @@ def node_runtime(temp, dest, suffix):
     urllib.request.urlretrieve("https://nodejs.org/dist/v" + NODE + "/" + archive.name, archive)
     expected = RUNTIMES[platform.system(), platform.machine().lower()][1]
     with archive.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-            raise RuntimeError("Node.js download failed checksum verification")
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    if expected is None:
+        sums = temp / "SHASUMS256.txt"
+        urllib.request.urlretrieve("https://nodejs.org/dist/v" + NODE + "/SHASUMS256.txt", sums)
+        listed = {line.split()[1]: line.split()[0] for line in sums.read_text().splitlines() if len(line.split()) == 2}
+        expected = listed[archive.name]
+        print("Node.js " + archive.name + " is not pinned; pin sha256 " + actual)
+    if actual != expected:
+        raise RuntimeError("Node.js download failed checksum verification")
     windows = os.name == "nt"
     prefix = archive.name.split(".zip")[0] if windows else archive.name.split(".tar.")[0]
     binary = "node.exe" if windows else "bin/node"
@@ -181,7 +197,7 @@ def game_archive(root, temp, system, ext):
     if system == "Windows":
         for path in [root / "bin/dxcompiler.dll", *(root / "bin").glob("DXC-*.txt")]:
             copy(path, game / path.name)
-    label = {"Linux": "linux-x86_64", "Darwin": "macos-arm64", "Windows": "windows-x64"}[system]
+    label = "linux-x86_64" if system == "Linux" else platform_label(system, platform.machine().lower())
     kind = "gztar" if system == "Linux" else "zip"
     return Path(shutil.make_archive(str(temp / ("helium-" + label)), kind, root_dir=temp, base_dir=game.name))
 
@@ -220,7 +236,7 @@ def mac_installer(app, temp):
         plistlib.dump([{"RootRelativeBundlePath": app.name, "BundleIsRelocatable": False,
                         "BundleHasStrictIdentifier": True, "BundleIsVersionChecked": True,
                         "BundleOverwriteAction": "upgrade"}], out)
-    dest = temp / "HeliumClient-macos-arm64.pkg"
+    dest = temp / ("HeliumClient-" + platform_label("Darwin", platform.machine().lower()) + ".pkg")
     subprocess.run(["pkgbuild", "--root", str(payload), "--component-plist", str(components),
                     "--identifier", "click.playhelium.client", "--version", LAUNCHER_VERSION,
                     "--install-location", "/Applications", "--ownership", "recommended", str(dest)], check=True)
@@ -246,7 +262,7 @@ def package(native, output):
     windows = system == "Windows"
     mac = system == "Darwin"
     ext = ".exe" if windows else ""
-    label = {"Darwin": "macos-arm64", "Windows": "windows-x64", "Linux": "linux-x64"}[system]
+    label = platform_label(system, platform.machine().lower())
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         temp = Path(scratch).resolve()
