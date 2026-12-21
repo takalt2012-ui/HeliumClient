@@ -149,6 +149,30 @@ impl Launcher {
         }));
         let details = button("trial-details", "Trial details", Kind::Ghost, &t)
             .on_click(|_, _, cx| cx.open_url(TRIAL_PAGE));
+        // The Companion Mod download, only when companion-mod.json configures it.
+        let companion = horizon_launcher::companion_mod::configured().map(|config| {
+            let label = config.button.clone();
+            button("companion-mod-download", label, Kind::Secondary, &t).on_click(cx.listener(
+                move |_, _: &ClickEvent, _, _| {
+                    std::thread::spawn(|| {
+                        let Some(config) = horizon_launcher::companion_mod::configured() else {
+                            return;
+                        };
+                        crate::glass_toast::say(trf(
+                            "Downloading {name}…",
+                            &[("name", &config.file_name)],
+                        ));
+                        match horizon_launcher::companion_mod::download(config) {
+                            Ok(path) => crate::glass_toast::say(trf(
+                                "Saved {name} to your Downloads folder.",
+                                &[("name", &path.display().to_string())],
+                            )),
+                            Err(error) => crate::glass_toast::say(error),
+                        }
+                    });
+                },
+            ))
+        });
         div()
             .w_full()
             .mt(px(14.))
@@ -167,7 +191,17 @@ impl Launcher {
                     .items_center()
                     .gap(px(8.))
                     .child(download)
-                    .child(details),
+                    .child(details)
+                    .children(companion),
+            )
+            .children(
+                horizon_launcher::companion_mod::configured()
+                    .filter(|config| !config.description.is_empty())
+                    .map(|config| {
+                        text(theme::CAPTION)
+                            .text_color(t.muted)
+                            .child(config.description.clone())
+                    }),
             )
     }
 

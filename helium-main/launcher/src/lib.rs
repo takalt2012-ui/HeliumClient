@@ -4,6 +4,7 @@ pub mod agents;
 pub mod backend;
 pub mod browser;
 pub mod build_import;
+pub mod companion_mod;
 pub mod data_location;
 pub mod datapacks;
 pub mod desktop;
@@ -35,6 +36,7 @@ pub mod local_mod;
 #[cfg(target_os = "macos")]
 mod mac_update;
 pub mod min_launcher;
+pub mod minecraft_folder;
 pub mod minecraft_versions;
 pub mod modpacks;
 pub mod mojang;

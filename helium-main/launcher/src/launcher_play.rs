@@ -785,6 +785,23 @@ impl Launcher {
                         if setup != this.pending_setup {
                             return;
                         }
+                        // What was picked must be (or hold) a Minecraft folder; the pick is saved
+                        // as that folder, and a folder that is none is said so, not saved.
+                        let path = match horizon_launcher::minecraft_folder::resolve(&path) {
+                            Ok(folder) => folder,
+                            Err(problem) => {
+                                crate::glass_toast::say(match problem {
+                                    horizon_launcher::minecraft_folder::Problem::Unreadable => {
+                                        tr("That folder can't be read. Choose another.")
+                                    }
+                                    horizon_launcher::minecraft_folder::Problem::NotMinecraft => {
+                                        tr("That is not a Minecraft folder: it has no versions, assets or libraries folder. Choose the .minecraft folder.")
+                                    }
+                                });
+                                cx.notify();
+                                return;
+                            }
+                        };
                         this.settings.minecraft_dir = Some(path);
                         this.save_settings();
                         if setup.is_some() {
