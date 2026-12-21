@@ -230,6 +230,7 @@ jobs:
           name: windows-2025-launcher
           path: native
       - name: Rename and check
+        shell: bash
         run: |
           mkdir standalone
           cp native/helium-launcher-native.exe standalone/HeliumClient-Windows-x64.exe
@@ -260,6 +261,10 @@ jobs:
         with:
           name: HeliumClient-Linux-x64-Archive
           path: helium-main/archive
+      - name: Install desktop file validation tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y desktop-file-utils
       - name: Build the AppImage
         run: bash helium/desktop/linux_appimage.sh archive/HeliumClient-linux-x64.tar.gz appimage
       - name: Install the libraries the launcher needs and FUSE 2
