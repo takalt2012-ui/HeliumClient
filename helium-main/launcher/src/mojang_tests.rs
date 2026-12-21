@@ -607,3 +607,54 @@ fn a_download_goes_on_past_an_asset_that_keeps_failing() {
     assert!(last.contains("1 of 2 files failed"), "{last}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_mirror_serves_only_mojangs_hosts_and_is_held_to_the_same_sha1() {
+    let m = "https://bmclapi2.bangbang93.com";
+    assert_eq!(
+        mirror("https://libraries.minecraft.net/org/a/1/a-1.jar"),
+        Some(format!("{m}/maven/org/a/1/a-1.jar"))
+    );
+    assert_eq!(
+        mirror("https://resources.download.minecraft.net/ab/abcd"),
+        Some(format!("{m}/assets/ab/abcd"))
+    );
+    assert_eq!(
+        mirror("https://piston-meta.mojang.com/v1/packages/x/26.3.json"),
+        Some(format!("{m}/v1/packages/x/26.3.json"))
+    );
+    assert_eq!(
+        mirror("https://example.com/libraries.minecraft.net/a.jar"),
+        None
+    );
+    assert_eq!(mirror("https://maven.fabricmc.net/a.jar"), None);
+
+    let good = b"the pinned file";
+    let url = "https://libraries.minecraft.net/org/a/1/a-1.jar";
+    let asked = Mutex::new(Vec::<String>::new());
+    let serve = |mirror_bytes: &'static [u8]| {
+        move |u: &str| -> Result<Vec<u8>, String> {
+            // Mojang's host is down; the mirror answers.
+            if u.starts_with("https://bmclapi2.bangbang93.com/") {
+                Ok(mirror_bytes.to_vec())
+            } else {
+                Err("down".into())
+            }
+        }
+    };
+    let sha1 = sha1_hex(good);
+    assert_eq!(
+        fetch_checked(&serve(b"the pinned file"), url, &sha1),
+        Ok(good.to_vec())
+    );
+    // The mirror's bytes are not trusted: a different file is refused.
+    let refused = fetch_checked(&serve(b"something else"), url, &sha1).unwrap_err();
+    assert!(refused.contains("bmcl fallback failed"), "{refused}");
+    // A host that is not Mojang's is never retried elsewhere.
+    let other = |u: &str| -> Result<Vec<u8>, String> {
+        asked.lock().unwrap().push(u.to_string());
+        Err("down".into())
+    };
+    assert!(fetch_checked(&other, "https://maven.fabricmc.net/a.jar", &sha1).is_err());
+    assert_eq!(*asked.lock().unwrap(), ["https://maven.fabricmc.net/a.jar"]);
+}

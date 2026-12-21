@@ -61,6 +61,20 @@ pub fn download(
     download_with(None, pins, dir, os, jobs, fetch, cancel, log)
 }
 
+/// The BMCL mirror's copy of a file at one of Mojang's hosts, tried when Mojang's own fails. It
+/// serves the same bytes, which the caller checks against the pinned sha1. None for any other host.
+pub(crate) fn mirror(url: &str) -> Option<String> {
+    const MIRROR: &str = "https://bmclapi2.bangbang93.com";
+    if let Some(rest) = url.strip_prefix("https://piston-meta.mojang.com/") {
+        Some(format!("{MIRROR}/{rest}"))
+    } else if let Some(rest) = url.strip_prefix("https://resources.download.minecraft.net/") {
+        Some(format!("{MIRROR}/assets/{rest}"))
+    } else {
+        url.strip_prefix("https://libraries.minecraft.net/")
+            .map(|rest| format!("{MIRROR}/maven/{rest}"))
+    }
+}
+
 pub fn download_http(
     pins: &Pins,
     dir: &Path,

@@ -515,18 +515,9 @@ pub(crate) fn fetch_checked(fetch: Fetch, url: &str, sha1: &str) -> Result<Vec<u
     match try_fetch(url) {
         Ok(b) => Ok(b),
         Err(e1) => {
-            // BMCL fallbacks for common Mojang hosts
-            let alt = if let Some(rest) = url.strip_prefix("https://piston-meta.mojang.com/") {
-                Some(format!("https://bmclapi2.bangbang93.com/{}", rest))
-            } else if let Some(rest) = url.strip_prefix("https://resources.download.minecraft.net/")
-            {
-                Some(format!("https://bmclapi2.bangbang93.com/assets/{}", rest))
-            } else if let Some(rest) = url.strip_prefix("https://libraries.minecraft.net/") {
-                Some(format!("https://bmclapi2.bangbang93.com/maven/{}", rest))
-            } else {
-                None
-            };
-            if let Some(a) = alt {
+            // Mojang's hosts are named in mojang.rs alone, so every use of them can be seen to
+            // sit behind the owner gate; the mirror is checked against the same sha1.
+            if let Some(a) = crate::mojang::mirror(url) {
                 match try_fetch(&a) {
                     Ok(b) => return Ok(b),
                     Err(e2) => return Err(format!("{e1}; bmcl fallback failed: {e2}")),
