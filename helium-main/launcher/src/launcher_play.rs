@@ -770,55 +770,10 @@ impl Launcher {
         self.sign_in_target = None;
     }
 
-    pub(crate) fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        let setup = self.pending_setup.clone();
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = paths.await {
-                if let Some(path) = paths.pop() {
-                    let _ = this.update(cx, |this, cx| {
-                        if setup != this.pending_setup {
-                            return;
-                        }
-                        // What was picked must be (or hold) a Minecraft folder; the pick is saved
-                        // as that folder, and a folder that is none is said so, not saved.
-                        let path = match horizon_launcher::minecraft_folder::resolve(&path) {
-                            Ok(folder) => folder,
-                            Err(problem) => {
-                                crate::glass_toast::say(match problem {
-                                    horizon_launcher::minecraft_folder::Problem::Unreadable => {
-                                        tr("That folder can't be read. Choose another.")
-                                    }
-                                    horizon_launcher::minecraft_folder::Problem::NotMinecraft => {
-                                        tr("That is not a Minecraft folder: it has no versions, assets or libraries folder. Choose the .minecraft folder.")
-                                    }
-                                });
-                                cx.notify();
-                                return;
-                            }
-                        };
-                        this.settings.minecraft_dir = Some(path);
-                        this.save_settings();
-                        if setup.is_some() {
-                            this.cancel_sign_in();
-                            this.resume_setup(backend::MinecraftFrom::Install);
-                        }
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// The optional "Choose a JAR file…" next to the folder picker: a file dialog (a folder dialog
-    /// shows only folders, and one dialog cannot be both). The JAR stands for the game folder it
-    /// sits in; a JAR with no game folder around it is explained, not saved.
+    /// Picks the Minecraft installation by its JAR: a file dialog, not a folder dialog. The JAR
+    /// stands for the game folder it sits in. A copy lying elsewhere (Downloads, say) stands for
+    /// the installed Minecraft of that version, when the default game folder has a complete one;
+    /// otherwise what is missing is said and nothing is saved.
     pub(crate) fn choose_jar(&mut self, cx: &mut Context<Self>) {
         let setup = self.pending_setup.clone();
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -834,21 +789,40 @@ impl Launcher {
                         if setup != this.pending_setup {
                             return;
                         }
-                        let folder = match horizon_launcher::minecraft_folder::from_jar(&path) {
+                        use horizon_launcher::minecraft_folder::{from_jar, JarProblem};
+                        let folder = match from_jar(&path) {
                             Ok(folder) => folder,
-                            Err(problem) => {
-                                use horizon_launcher::minecraft_folder::JarProblem;
-                                crate::glass_toast::say(match problem {
-                                    JarProblem::NotAJar => {
-                                        tr("That is not a JAR file. Choose a .jar file.").to_string()
-                                    }
-                                    JarProblem::Incomplete { version, missing } => trf(
-                                        "{version}.jar is not a whole installation. Missing: {missing}. Choose a JAR inside a complete .minecraft/versions folder, or the folder itself. Downloading the missing files needs a Microsoft account that owns Java Edition.",
-                                        &[("version", &version), ("missing", &missing.join(", "))],
-                                    ),
-                                });
+                            Err(JarProblem::NotAJar) => {
+                                crate::glass_toast::say(
+                                    tr("That is not a JAR file. Choose a .jar file.").to_string(),
+                                );
                                 cx.notify();
                                 return;
+                            }
+                            Err(JarProblem::Incomplete { version, missing }) => {
+                                let installed = backend::default_minecraft_dir().and_then(|dir| {
+                                    let jar = dir
+                                        .join("versions")
+                                        .join(&version)
+                                        .join(format!("{version}.jar"));
+                                    from_jar(&jar).ok()
+                                });
+                                let Some(folder) = installed else {
+                                    crate::glass_toast::say(trf(
+                                        "{version}.jar is not a whole installation. Missing: {missing}. Choose the JAR inside .minecraft/versions. Downloading the missing files needs a Microsoft account that owns Java Edition.",
+                                        &[("version", &version), ("missing", &missing.join(", "))],
+                                    ));
+                                    cx.notify();
+                                    return;
+                                };
+                                crate::glass_toast::say(trf(
+                                    "Using your installed Minecraft {version} in {folder}.",
+                                    &[
+                                        ("version", &version),
+                                        ("folder", &folder.display().to_string()),
+                                    ],
+                                ));
+                                folder
                             }
                         };
                         this.settings.minecraft_dir = Some(folder);

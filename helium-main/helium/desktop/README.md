@@ -57,7 +57,7 @@ Choose **Download free trial** on the sign-in or setup screen to get the officia
 
 ## Offline accounts
 
-Choose **Sign in → Offline account (Cracked)** or use the player menu. Enter a name with 3–16 letters, numbers or underscores and select **Create account**. Switch players in the top bar and remove local profiles in **Settings → Account**. Press **Prepare & play**. Helium reuses existing game files. On a new computer, sign in when prompted with a Microsoft account that owns Minecraft Java Edition. Helium downloads and verifies the files, sets up Java if needed and starts the game with your offline name. No other launcher is needed. You can also choose an existing Minecraft folder. Offline profiles work in singleplayer and on servers that accept offline players.
+Choose **Sign in → Offline account (Cracked)** or use the player menu. Enter a name with 3–16 letters, numbers or underscores and select **Create account**. Switch players in the top bar and remove local profiles in **Settings → Account**. Press **Prepare & play**. Helium reuses existing game files. On a new computer, sign in when prompted with a Microsoft account that owns Minecraft Java Edition. Helium downloads and verifies the files, sets up Java if needed and starts the game with your offline name. No other launcher is needed. You can also choose the JAR of an existing Minecraft installation. Offline profiles work in singleplayer and on servers that accept offline players.
 
 ## Wardrove
 

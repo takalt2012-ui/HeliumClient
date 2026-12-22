@@ -1,4 +1,4 @@
-//! What "Use an existing Minecraft folder" does with the folder the player picked.
+//! What a picked Minecraft folder or JAR stands for.
 //!
 //! The picker is a folder picker (it shows folders only: that is what a folder dialog is). The
 //! trouble was what happened next: whatever was picked was saved as the Minecraft folder, so

@@ -1,6 +1,6 @@
-# Companion Mod download button
+# Download JAR button
 
-The owner page (the sheet that asks you to sign in or play offline) shows a **Companion Mod**
+The owner page (the sheet that asks you to sign in or play offline) shows a **Download JAR**
 button where **Proceed with download** used to be. It works as it is: it downloads `26.4.jar` to
 your Downloads folder. To change its text, description, file name, link or checksum, write a file
 (below): no AI and no new launcher are needed. Without the file the built-in values are used.
@@ -26,7 +26,7 @@ Copy `launcher/companion-mod.example.json` and change what you need:
 
 ```json
 {
-  "button": "Download Companion Mod",
+  "button": "Download JAR",
   "description": "Downloads 26.4.jar to your Downloads folder.",
   "file_name": "26.4.jar",
   "url": "https://drive.google.com/uc?export=download&id=18QOtEET8Wwe1z48Hk1M7a6e42USXUwSm",
@@ -61,7 +61,7 @@ from being saved.
 ## When it does not show or fails
 
 * The button is hidden only when `companion-mod.json` exists and is wrong (see next point).
-* A line under the buttons says **Companion Mod button is off: …**: the file exists but a key is
+* A line under the buttons says **Download JAR button is off: …**: the file exists but a key is
   wrong, and the line says which.
 * "The link did not give a JAR file": Google Drive sent a web page. The file must be shared with
   "Anyone with the link".
@@ -71,9 +71,8 @@ from being saved.
 
 ## Choosing a JAR when setting up
 
-Beside **Use an existing Minecraft folder** there is an optional **Choose a JAR file…** button. A
-folder dialog can only show folders, so the JAR has its own file dialog. A JAR inside
-`.minecraft/versions/<version>/` (or lying in a Minecraft folder) selects that Minecraft folder.
-A JAR on its own, such as one in Downloads, is not enough: the game also needs the libraries and
-assets of a Minecraft folder, and the launcher only downloads those for a Microsoft account that
-owns Java Edition.
+**Choose a Minecraft JAR file…** opens a file dialog. A JAR inside `.minecraft/versions/<version>/`
+selects that Minecraft folder. A copy of the JAR lying elsewhere, such as in Downloads, selects your
+installed Minecraft in the default folder when it has that version complete. Otherwise the launcher
+says what is missing: a JAR alone is not an installation, and the launcher only downloads the missing
+libraries and assets for a Microsoft account that owns Java Edition.

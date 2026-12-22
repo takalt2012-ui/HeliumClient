@@ -108,24 +108,16 @@ impl Launcher {
             return Some(div().child(self.offline_button("owner-offline", cx).mt(px(12.))));
         }
         matches!(state, Shown::Idle | Shown::Error(_)).then(|| {
-            let folder = button(
-                "setup-folder",
-                "Use an existing Minecraft folder",
-                Kind::Secondary,
-                &self.theme,
+            // A file dialog for the game's JAR (a folder dialog would not show it).
+            div().mt(px(12.)).child(
+                button(
+                    "setup-jar",
+                    "Choose a Minecraft JAR file…",
+                    Kind::Secondary,
+                    &self.theme,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_jar(cx))),
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_folder(cx)));
-            // Optional: a folder dialog shows only folders, so a JAR has its own file dialog.
-            let jar = button("setup-jar", "Choose a JAR file…", Kind::Ghost, &self.theme)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_jar(cx)));
-            div()
-                .mt(px(12.))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.))
-                .child(folder)
-                .child(jar)
         })
     }
 
@@ -176,11 +168,9 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
-                text(theme::UI)
-                    .text_color(t.ink)
-                    .child(tr("Download the companion mod. The file will be saved to your Downloads folder.")),
-            )
+            .child(text(theme::UI).text_color(t.ink).child(tr(
+                "Download the JAR. The file will be saved to your Downloads folder.",
+            )))
             .child(
                 div()
                     .flex()
@@ -191,9 +181,10 @@ impl Launcher {
                     .child(details),
             )
             .children(horizon_launcher::companion_mod::problem().map(|problem| {
-                text(theme::CAPTION)
-                    .text_color(t.muted)
-                    .child(trf("Companion Mod button is off: {problem}", &[("problem", problem)]))
+                text(theme::CAPTION).text_color(t.muted).child(trf(
+                    "Download JAR button is off: {problem}",
+                    &[("problem", problem)],
+                ))
             }))
             .children(
                 horizon_launcher::companion_mod::configured()

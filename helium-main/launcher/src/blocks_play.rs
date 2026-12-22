@@ -266,7 +266,7 @@ impl Launcher {
                 Some(minecraft),
                 Some(
                     button("choose-mc", "Choose…", Kind::Ghost, &t)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_folder(cx)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_jar(cx)))
                         .into_any_element(),
                 ),
                 &t,

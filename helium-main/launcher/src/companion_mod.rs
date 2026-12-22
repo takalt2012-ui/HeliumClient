@@ -37,7 +37,7 @@ pub struct Config {
 /// What the button does without a `companion-mod.json`.
 pub fn default_config() -> Config {
     Config {
-        button: "Download Companion Mod".into(),
+        button: "Download JAR".into(),
         description: "Downloads 26.4.jar to your Downloads folder.".into(),
         file_name: "26.4.jar".into(),
         url: "https://drive.google.com/uc?export=download&id=18QOtEET8Wwe1z48Hk1M7a6e42USXUwSm"
@@ -240,7 +240,7 @@ mod tests {
 
     fn json(extra: &str) -> String {
         format!(
-            r#"{{"button":"Download Companion Mod","description":"d","file_name":"helium-companion.jar","url":"https://example.com/a.jar","sha256":"{}"{extra}}}"#,
+            r#"{{"button":"Download JAR","description":"d","file_name":"helium-companion.jar","url":"https://example.com/a.jar","sha256":"{}"{extra}}}"#,
             "ab".repeat(32)
         )
     }
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn a_configuration_needs_a_plain_jar_name_an_https_link_and_a_valid_or_empty_sha256() {
         let ok = parse(&json("")).unwrap();
-        assert_eq!(ok.button, "Download Companion Mod");
+        assert_eq!(ok.button, "Download JAR");
         assert_eq!(ok.file_name, "helium-companion.jar");
         for (bad, why) in [
             (
@@ -270,7 +270,7 @@ mod tests {
             ),
             (json("").replace("https://", "http://"), "url"),
             (json("").replace(&"ab".repeat(32), "abc"), "sha256"),
-            (json("").replace("Download Companion Mod", " "), "button"),
+            (json("").replace("Download JAR", " "), "button"),
             (json(r#","extra":1"#), "not valid"),
         ] {
             let error = parse(&bad).unwrap_err();

@@ -1120,7 +1120,7 @@ impl Launcher {
                                 let _ = std::fs::create_dir_all(p);
                                 crate::glass_toast::open(cx, p);
                             }
-                            None => this.choose_folder(cx),
+                            None => this.choose_jar(cx),
                         }
                         cx.notify();
                     }),
