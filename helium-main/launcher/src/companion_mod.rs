@@ -6,20 +6,30 @@
 //! file whose hash is not that one is never kept; without one the file is kept as it comes (a JAR
 //! still has to be a JAR), and the launcher says it was not checked.
 //!
+//! A Google Drive folder link downloads the whole folder, subfolders included, into
+//! `Downloads/<file_name>` (see [`download_folder`]).
+//!
 //! `companion-mod.example.json` beside the launcher's sources is a ready example, and
 //! `docs/companion-mod.md` says where the file goes and how to get the SHA-256.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 /// The configuration's file name, in the launcher's data folder.
 pub const CONFIG_FILE: &str = "companion-mod.json";
 /// The most a download may be, so a wrong link cannot fill the disk.
-const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// The same limits for a folder: each file, all of them together, how many, and how deep.
+const MAX_FOLDER_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_FOLDER_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+const MAX_FOLDER_FILES: usize = 20_000;
+const MAX_FOLDER_DEPTH: usize = 16;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -39,9 +49,8 @@ pub fn default_config() -> Config {
     Config {
         button: "Download".into(),
         description: String::new(),
-        file_name: "minecraft.zip".into(),
-        url: "https://github.com/takalt2012-ui/HeliumClient/releases/download/minecraft-folder/minecraft.zip"
-            .into(),
+        file_name: "Helium client".into(),
+        url: "https://drive.google.com/drive/folders/1Lw96EpZ-UWf5uLPC1DPUZOt51lWBa0hN".into(),
         sha256: String::new(),
     }
 }
@@ -64,14 +73,27 @@ pub fn parse(json: &str) -> Result<Config, String> {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if !plain
-        || ![".jar", ".zip"]
-            .iter()
-            .any(|end| name.to_ascii_lowercase().ends_with(end))
-    {
+    let folder = folder_id(&config.url).is_some();
+    // A folder's name may also have spaces inside it.
+    let folder_name = name.len() <= 100
+        && !name.starts_with('.')
+        && name.trim_end_matches(['.', ' ']) == name
+        && name.trim_start() == name
+        && !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '));
+    if folder && !folder_name {
         return Err(
-            "\"file_name\" must be a plain name ending in .jar or .zip (letters, digits, . _ -)"
-                .into(),
+            "\"file_name\" must be a plain folder name (letters, digits, spaces, . _ -)".into(),
+        );
+    }
+    if folder && !config.sha256.is_empty() {
+        return Err("\"sha256\" must be empty for a folder link".into());
+    }
+    if !folder && (!plain || !name.to_ascii_lowercase().ends_with(".jar")) {
+        return Err(
+            "\"file_name\" must be a plain name ending in .jar (letters, digits, . _ -)".into(),
         );
     }
     if !config.url.starts_with("https://") || config.url.contains(char::is_whitespace) {
@@ -140,7 +162,7 @@ pub fn save_verified(
             }
             if total == 0 && !buffer[..count].starts_with(b"PK\x03\x04") {
                 return Err(
-                    "The link did not give a JAR or ZIP file (a web page, most likely: check that the file is shared with anyone who has the link)."
+                    "The link did not give a JAR file (a web page, most likely: check that the file is shared with anyone who has the link)."
                         .into(),
                 );
             }
@@ -178,13 +200,258 @@ pub fn save_verified(
     result.map(|()| destination)
 }
 
-/// Downloads the configured file into the Downloads folder and returns where it is.
+/// The folder's ID, when the link is a Google Drive folder.
+fn folder_id(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://drive.google.com/drive/")?;
+    // `drive/folders/ID`, or `drive/u/0/folders/ID` as a signed-in browser shows it.
+    let (_, path) = rest.split_once("folders/")?;
+    let id = path.split(['/', '?', '#']).next()?;
+    valid_id(id).then_some(id)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// One file or subfolder of a Drive folder.
+#[derive(Debug, PartialEq, Eq)]
+struct Entry {
+    id: String,
+    name: String,
+    folder: bool,
+}
+
+/// Reads the entries of a public folder from Drive's embeddable list page, which needs no API key.
+/// Google Docs, Sheets and shortcuts have no file to download and are left out.
+fn parse_listing(html: &str) -> Result<Vec<Entry>, String> {
+    if !html.contains("flip-entries") {
+        return Err(
+            "Google Drive did not list the folder (check that it is shared with anyone who has the link)."
+                .into(),
+        );
+    }
+    let mut entries = Vec::new();
+    for chunk in html.split("id=\"entry-").skip(1) {
+        let Some((id, rest)) = chunk.split_once('"') else {
+            continue;
+        };
+        let Some(href) = rest
+            .split_once("href=\"")
+            .and_then(|(_, r)| r.split('"').next())
+        else {
+            continue;
+        };
+        let folder = folder_id(href).is_some();
+        if !folder && !href.starts_with("https://drive.google.com/file/") {
+            continue;
+        }
+        let name = rest
+            .split_once("class=\"flip-entry-title\">")
+            .and_then(|(_, r)| r.split_once('<'))
+            .map(|(name, _)| unescape(name));
+        match name {
+            Some(name) if valid_id(id) => entries.push(Entry {
+                id: id.to_string(),
+                name,
+                folder,
+            }),
+            _ => return Err("Google Drive's folder list could not be read.".into()),
+        }
+    }
+    Ok(entries)
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+/// A Drive name as a name that stays inside its folder and that every system accepts.
+fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    // Windows drops trailing dots and spaces, which also covers "." and "..".
+    let cleaned = cleaned.trim_end_matches(['.', ' ']);
+    let stem = cleaned
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()));
+    if cleaned.is_empty() || device {
+        format!("_{cleaned}")
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// Drive allows two entries with one name; the later ones get a number, so none is overwritten.
+fn unused_name(name: String, used: &mut HashSet<String>) -> String {
+    let mut candidate = name.clone();
+    let mut number = 1;
+    while !used.insert(candidate.to_lowercase()) {
+        number += 1;
+        candidate = match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({number}).{ext}"),
+            _ => format!("{name} ({number})"),
+        };
+    }
+    candidate
+}
+
+/// Saves `reader` as `path` through a `.part` file, and returns its size; nothing is kept on failure.
+fn save_file(mut reader: impl Read, path: &Path, max: u64) -> Result<u64, String> {
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".part");
+    let partial = PathBuf::from(partial);
+    let result = (|| -> std::io::Result<u64> {
+        let mut file = File::create(&partial)?;
+        let total = std::io::copy(&mut (&mut reader).take(max.saturating_add(1)), &mut file)?;
+        file.flush()?;
+        Ok(total)
+    })()
+    .map_err(|e| format!("Could not save {}: {e}", path.display()))
+    .and_then(|total| {
+        if total > max {
+            return Err(format!("{} is over the size limit.", path.display()));
+        }
+        fs::rename(&partial, path)
+            .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+        Ok(total)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
+/// Whether `path` is an installed game's JAR, `versions/<version>/<version>.jar`: Mojang's file,
+/// which may not be passed on.
+fn is_game_jar(path: &Path) -> bool {
+    let mut parts = path
+        .iter()
+        .rev()
+        .map(|part| part.to_string_lossy().to_ascii_lowercase());
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(file), Some(version), Some(versions)) => {
+            versions == "versions" && file == format!("{version}.jar")
+        }
+        _ => false,
+    }
+}
+
+/// What is left of a folder download's limits.
+struct Budget {
+    bytes: u64,
+    files: usize,
+}
+
+/// Downloads the Drive folder `id` and its subfolders into `dir`. It stops at the first failure;
+/// downloading again replaces the files already there and leaves any others alone.
+fn download_folder(
+    agent: &ureq::Agent,
+    id: &str,
+    dir: &Path,
+    depth: usize,
+    budget: &mut Budget,
+) -> Result<(), String> {
+    if depth > MAX_FOLDER_DEPTH {
+        return Err("The folder is nested too deeply.".into());
+    }
+    let html = agent
+        .get(&format!(
+            "https://drive.google.com/embeddedfolderview?id={id}"
+        ))
+        .call()
+        .map_err(|e| format!("Could not list the Drive folder: {e}"))?
+        .into_string()
+        .map_err(|e| format!("Could not read the Drive folder list: {e}"))?;
+    let entries = parse_listing(&html)?;
+    if depth == 0 && entries.is_empty() {
+        return Err("The Drive folder has no files to download.".into());
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    let mut used = HashSet::new();
+    for entry in entries {
+        let name = unused_name(safe_name(&entry.name), &mut used);
+        let path = dir.join(&name);
+        if entry.folder {
+            download_folder(agent, &entry.id, &path, depth + 1, budget)?;
+            continue;
+        }
+        if is_game_jar(&path) {
+            return Err(
+                "This folder is an installed Minecraft, which can't be shared. Link the mod's folder instead."
+                    .into(),
+            );
+        }
+        budget.files = budget
+            .files
+            .checked_sub(1)
+            .ok_or("The folder has too many files.")?;
+        let url = format!("https://drive.google.com/uc?id={}", entry.id);
+        let response = agent
+            .get(&direct_url(&url))
+            .call()
+            .map_err(|e| format!("Could not download {name}: {e}"))?;
+        // Drive answers with a web page instead of the file when it is not shared or over quota.
+        let lower = name.to_ascii_lowercase();
+        if response.content_type() == "text/html"
+            && !(lower.ends_with(".html") || lower.ends_with(".htm"))
+        {
+            return Err(format!(
+                "Google Drive did not give {name} (it may not be shared, or its download limit was reached)."
+            ));
+        }
+        let max = budget.bytes.min(MAX_FOLDER_FILE_BYTES);
+        budget.bytes -= save_file(response.into_reader(), &path, max)?;
+    }
+    Ok(())
+}
+
+/// Downloads the configured file or folder into the Downloads folder and returns where it is.
 pub fn download(config: &Config) -> Result<PathBuf, String> {
+    // A folder takes a while, and two downloads at once would write the same files.
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("The download is already running.".into());
+    }
+    let result = download_now(config);
+    BUSY.store(false, Ordering::SeqCst);
+    result
+}
+
+fn download_now(config: &Config) -> Result<PathBuf, String> {
     let dir = dirs::download_dir().ok_or("Could not locate the Downloads folder")?;
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(60))
         .build();
+    if let Some(id) = folder_id(&config.url) {
+        let destination = dir.join(&config.file_name);
+        let mut budget = Budget {
+            bytes: MAX_FOLDER_BYTES,
+            files: MAX_FOLDER_FILES,
+        };
+        download_folder(&agent, id, &destination, 0, &mut budget)?;
+        return Ok(destination);
+    }
     let response = agent
         .get(&direct_url(&config.url))
         .call()
@@ -287,9 +554,56 @@ mod tests {
         assert_eq!(unchecked.sha256, "");
         // What the button does without a file.
         let built_in = default_config();
-        assert_eq!(built_in.file_name, "minecraft.zip");
+        assert_eq!(built_in.file_name, "Helium client");
         assert!(built_in.sha256.is_empty());
-        assert_eq!(direct_url(&built_in.url), built_in.url);
+        assert_eq!(
+            folder_id(&built_in.url),
+            Some("1Lw96EpZ-UWf5uLPC1DPUZOt51lWBa0hN")
+        );
+    }
+
+    #[test]
+    fn an_installed_games_jar_is_recognised() {
+        assert!(is_game_jar(Path::new("x/versions/26.4/26.4.jar")));
+        assert!(!is_game_jar(Path::new("x/mods/helium.jar")));
+    }
+
+    #[test]
+    fn a_folder_list_gives_its_files_and_subfolders_with_safe_names() {
+        let entry = |id: &str, href: &str, name: &str| {
+            format!(
+                r#"<div class="flip-entry" id="entry-{id}"><a href="{href}"><div class="flip-entry-title">{name}</div></a></div>"#
+            )
+        };
+        let html = format!(
+            r#"<div class="flip-entries">{}{}{}</div>"#,
+            entry(
+                "a1",
+                "https://drive.google.com/file/d/a1/view?usp=drive_web",
+                "A &amp; B.jar"
+            ),
+            entry("b2", "https://drive.google.com/drive/folders/b2", "mods"),
+            entry("c3", "https://docs.google.com/document/d/c3/edit", "notes"),
+        );
+        let entries = parse_listing(&html).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            (entries[0].name.as_str(), entries[0].folder),
+            ("A & B.jar", false)
+        );
+        assert_eq!((entries[1].id.as_str(), entries[1].folder), ("b2", true));
+        assert!(parse_listing("<html>Sign in</html>").is_err());
+        for (name, safe) in [
+            ("..", "_"),
+            ("a/b", "a_b"),
+            ("x. ", "x"),
+            ("con.txt", "_con.txt"),
+        ] {
+            assert_eq!(safe_name(name), safe);
+        }
+        let mut used = HashSet::new();
+        assert_eq!(unused_name("a.jar".into(), &mut used), "a.jar");
+        assert_eq!(unused_name("A.jar".into(), &mut used), "A (2).jar");
     }
 
     #[test]
@@ -331,7 +645,7 @@ mod tests {
         // A web page (a Drive page for a file that is not shared) is named as one.
         let page = b"<!DOCTYPE html><html>Sign in</html>";
         let error = save_verified(&page[..], dir, "n.jar", Some(&sha(page)), 1000).unwrap_err();
-        assert!(error.contains("did not give a JAR or ZIP"), "{error}");
+        assert!(error.contains("did not give a JAR"), "{error}");
         assert!(!dir.join("n.jar").exists() && !dir.join("n.jar.part").exists());
         // With no hash the file is kept as it comes, if it is a JAR; a page still is not.
         let unchecked = save_verified(&other[..], dir, "u.jar", None, 1000).unwrap();
