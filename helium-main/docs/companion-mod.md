@@ -1,8 +1,8 @@
 # Download JAR button
 
 The owner page (the sheet that asks you to sign in or play offline) shows a **Download JAR**
-button where **Proceed with download** used to be. It works as it is: it downloads `26.4.jar` to
-your Downloads folder. To change its text, description, file name, link or checksum, write a file
+button where **Proceed with download** used to be. It works as it is: it downloads a Google Drive
+folder, subfolders included, to `minecraft` in your Downloads folder. To change its text, description, file name, link or checksum, write a file
 (below): no AI and no new launcher are needed. Without the file the built-in values are used.
 
 ## Where the file goes
@@ -28,8 +28,8 @@ Copy `launcher/companion-mod.example.json` and change what you need:
 {
   "button": "Download",
   "description": "",
-  "file_name": "26.4.jar",
-  "url": "https://drive.google.com/uc?export=download&id=18QOtEET8Wwe1z48Hk1M7a6e42USXUwSm",
+  "file_name": "minecraft",
+  "url": "https://drive.google.com/drive/folders/1Lw96EpZ-UWf5uLPC1DPUZOt51lWBa0hN",
   "sha256": ""
 }
 ```
@@ -38,11 +38,18 @@ Copy `launcher/companion-mod.example.json` and change what you need:
 |---|---|
 | `button` | The button's text. Required. |
 | `description` | A line under the buttons. Optional. |
-| `file_name` | The name saved in your Downloads folder. Letters, digits, `.`, `_`, `-` only; it must end in `.jar`. |
+| `file_name` | The name saved in your Downloads folder. Letters, digits, `.`, `_`, `-` only; for a single file it must end in `.jar`. For a folder link it is the folder's name. |
 | `url` | An `https://` link. A Google Drive share link (`/file/d/ID/view`, `open?id=ID`, `uc?id=ID`) is turned into the download link for you. |
 | `sha256` | The file's SHA-256, 64 hex digits, or `""` for none. Optional. |
 
 Other keys are an error (this catches typos).
+
+## Folders
+
+A `drive/folders/ID` link downloads everything in the folder. The folder and its files must be shared
+with "Anyone with the link"; no API key is used. Google Docs, Sheets and shortcuts are skipped. It
+stops at the first failure; downloading again replaces the files already there. The limits are 4 GB
+a file, 20 GB and 20,000 files in all, and `"sha256"` must be `""`.
 
 ## The SHA-256
 
