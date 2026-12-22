@@ -660,13 +660,18 @@ mod tests {
     }
 
     #[test]
-    fn the_example_file_is_the_built_in_button_and_takes_a_hash() {
+    fn the_example_file_is_the_built_in_button_and_only_a_file_link_takes_a_hash() {
         let example = include_str!("../companion-mod.example.json");
         let config = parse(example).unwrap();
         assert_eq!(config, default_config());
         let hash = "0123456789abcdef".repeat(4);
         let filled = example.replace(r#""sha256": """#, &format!(r#""sha256": "{hash}""#));
-        assert_eq!(parse(&filled).unwrap().sha256, hash);
+        // The built-in link is a folder, which has no single hash.
+        assert!(parse(&filled).unwrap_err().contains("folder"));
+        let file = filled
+            .replace(&config.url, "https://example.com/a.jar")
+            .replace(&config.file_name, "a.jar");
+        assert_eq!(parse(&file).unwrap().sha256, hash);
     }
 
     #[test]
