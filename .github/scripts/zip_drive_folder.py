@@ -60,6 +60,9 @@ def download(folder_id, directory, depth=0):
         if is_folder:
             download(entry_id, path, depth + 1)
             continue
+        lower = [part.lower() for part in path.parts]
+        if len(lower) > 2 and lower[-3] == "versions" and lower[-1] == lower[-2] + ".jar":
+            sys.exit(f"{path} is an installed Minecraft version. Not publishing: share only the mod.")
         url = f"https://drive.usercontent.google.com/download?id={entry_id}&export=download&confirm=t"
         with fetch(url) as response, path.open("wb") as out:
             if response.headers.get_content_type() == "text/html" and path.suffix.lower() not in (".html", ".htm"):
