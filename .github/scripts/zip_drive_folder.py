@@ -89,6 +89,12 @@ def pack(root, target):
     jars = [p for p in files if p.suffix.lower() == ".jar"]
     if not jars:
         sys.exit("No JAR in the folder.")
+    for path in files:
+        relative = path.relative_to(root).as_posix().lower()
+        if "assets/objects/" in relative or "assets/indexes/" in relative:
+            sys.exit(f"{path} is one of Minecraft's own assets. Not publishing: remove the assets folder.")
+        if path.name.lower().startswith(("launcher_accounts", "accounts.json", "launcher_msa_credentials")):
+            sys.exit(f"{path} can hold sign-in tokens. Not publishing: remove it from the folder.")
     for jar in jars:
         check_jar(jar)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
