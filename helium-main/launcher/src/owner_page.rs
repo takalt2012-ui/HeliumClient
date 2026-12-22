@@ -168,9 +168,6 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(text(theme::UI).text_color(t.ink).child(tr(
-                "Download the JAR. The file will be saved to your Downloads folder.",
-            )))
             .child(
                 div()
                     .flex()

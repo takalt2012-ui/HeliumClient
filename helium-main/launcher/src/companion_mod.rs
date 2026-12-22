@@ -37,8 +37,8 @@ pub struct Config {
 /// What the button does without a `companion-mod.json`.
 pub fn default_config() -> Config {
     Config {
-        button: "Download JAR".into(),
-        description: "Downloads 26.4.jar to your Downloads folder.".into(),
+        button: "Download".into(),
+        description: String::new(),
         file_name: "26.4.jar".into(),
         url: "https://drive.google.com/uc?export=download&id=18QOtEET8Wwe1z48Hk1M7a6e42USXUwSm"
             .into(),

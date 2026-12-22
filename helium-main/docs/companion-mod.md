@@ -26,8 +26,8 @@ Copy `launcher/companion-mod.example.json` and change what you need:
 
 ```json
 {
-  "button": "Download JAR",
-  "description": "Downloads 26.4.jar to your Downloads folder.",
+  "button": "Download",
+  "description": "",
   "file_name": "26.4.jar",
   "url": "https://drive.google.com/uc?export=download&id=18QOtEET8Wwe1z48Hk1M7a6e42USXUwSm",
   "sha256": ""
