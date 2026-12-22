@@ -4,7 +4,6 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { active } from "./updates.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const env = process.env;
@@ -24,8 +23,9 @@ env.HELIUM_SOURCE_RUN =
     ? "1"
     : "0";
 env.HELIUM_BASE_GAME_VERSION = "26.4.9";
-env.HELIUM_LAUNCHER_ROOT =
-  (await active(env.HORIZON_LAUNCHER_HOME)).root || root;
+// This build never switches to a downloaded launcher: the update channel is upstream's, and its
+// releases would replace this launcher's own changes.
+env.HELIUM_LAUNCHER_ROOT = root;
 await import(
   pathToFileURL(join(env.HELIUM_LAUNCHER_ROOT, "helium/desktop/runtime.mjs"))
 );
