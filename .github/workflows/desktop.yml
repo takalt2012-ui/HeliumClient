@@ -87,7 +87,7 @@ jobs:
           cargo test --locked --release --manifest-path launcher/Cargo.toml --lib browser::java_instance::tests::fabric_default
           cargo test --locked --release --manifest-path launcher/Cargo.toml --lib account::tests::helium_
           cargo test --locked --release --manifest-path launcher/Cargo.toml --lib account::local::tests
-          cargo test --locked --release --manifest-path launcher/Cargo.toml --lib account::wardrove::tests
+          cargo test --locked --release --manifest-path launcher/Cargo.toml --lib -- account::wardrove::tests account::tests::retiring_old_offline_names
           cargo test --locked --release --manifest-path launcher/Cargo.toml --lib -- backend::tests::helium_setup backend::tests::mojang_downloads_only_for_an_owner mojang::tests:: minecraft_versions::tests:: minecraft_folder::tests:: companion_mod::tests:: helium_features::tests::
       - name: Test the Minecraft protocol and vanilla world compatibility
         if: runner.os == 'Linux' && matrix.part == 'game'

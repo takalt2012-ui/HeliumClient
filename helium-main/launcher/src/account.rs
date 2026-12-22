@@ -1766,11 +1766,11 @@ pub struct Accounts {
     /// A verified account selected for local play without an online game session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     offline_player: Option<String>,
-    /// Offline names an older launcher kept (`offline`), read only so that the next save also
-    /// deletes their skins and capes (`skins/<name>.png`, `skins/<name>.cape.png`). Its
-    /// `offline_selected` and `looks` are dropped on read.
+    /// Import legacy artwork without treating old names as signed-in accounts.
     #[serde(default, rename = "offline", skip_serializing)]
     old_offline: Vec<String>,
+    #[serde(default, rename = "looks", skip_serializing)]
+    old_looks: serde_json::Value,
 }
 
 /// The secrets an account keeps in `store`, if it still has them there.
@@ -1801,6 +1801,7 @@ impl Accounts {
     pub(crate) fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            wardrove::import_legacy(self, dir)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         // A new file renamed over the old one: a crash or a full disk mid-write leaves the old list,
@@ -1810,16 +1811,6 @@ impl Accounts {
         {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.to_string());
-        }
-        // An older launcher's offline names: their skins and capes go too, missing files are fine.
-        if let Some(skins) = path.parent().map(|dir| dir.join("skins")) {
-            for name in &self.old_offline {
-                let key = name.to_ascii_lowercase();
-                for file in [format!("{key}.png"), format!("{key}.cape.png")] {
-                    let _ = std::fs::remove_file(skins.join(file));
-                }
-            }
-            let _ = std::fs::remove_dir(&skins);
         }
         Ok(())
     }

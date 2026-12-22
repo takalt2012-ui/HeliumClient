@@ -41,11 +41,12 @@ fn preview(item: &library::Texture, scale: f32) -> Arc<RenderImage> {
 }
 
 fn load(player: &str, scale: f32) -> Result<(Vec<Item>, usize), String> {
-    let library = library::load()?;
     let worn = ["skin", "cape"].map(|slot| {
         let (path, _) = account::helium_skin::look_path(player, slot)?;
         Some(path.file_stem()?.to_str()?.to_owned())
     });
+    // Checking the selections can restore a missing library entry from its PNG.
+    let library = library::load()?;
     let items = library
         .items
         .into_iter()

@@ -164,6 +164,9 @@ impl Game<'_> {
         if self.lan_acting.is_some() {
             return;
         }
+        // A replay watched through the recorded player keeps the pointer free for Studio's
+        // controls, even when a recorded screen closing asks for it: only the free camera takes it.
+        let capture = capture && (!self.replay.playing() || self.studio.flying());
         // MouseHandler.grabMouse never captures an inactive window, and vanilla
         // grabs only on `setScreen(null)`: the pack prompt and server dialogs
         // are screens over the world that keep the pointer. The title screen is

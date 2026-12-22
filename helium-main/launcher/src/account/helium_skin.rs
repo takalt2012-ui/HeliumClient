@@ -137,21 +137,7 @@ pub fn capes(expected: &str, choice: Option<&str>) -> Result<serde_json::Value, 
 }
 
 pub fn look_path(uuid: &str, slot: &str) -> Option<(std::path::PathBuf, String)> {
-    if uuid != "local" && (uuid.len() != 32 || !uuid.bytes().all(|b| b.is_ascii_hexdigit())) {
-        return None;
-    }
-    let home = crate::backend::data_dir().join("helium-skins");
-    let choice: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(home.join("wearing").join(uuid).join(slot)).ok()?)
-            .ok()?;
-    let id = choice["id"].as_str()?;
-    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some((
-        home.join(format!("{id}.png")),
-        choice["model"].as_str()?.into(),
-    ))
+    wardrove::selected_texture(uuid, slot)
 }
 
 pub fn launch_look(uuid: &str) -> Vec<(&'static str, String)> {

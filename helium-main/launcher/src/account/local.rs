@@ -2,11 +2,11 @@
 use super::{helium_skin, Account, Accounts, GameSession};
 use crate::i18n::{tr, trf};
 
-fn uuid(name: &str) -> String {
+pub(super) fn uuid(name: &str) -> String {
     format!("{:032x}", horizon_platform::protocol::offline_uuid(name))
 }
 
-fn valid(name: &str) -> bool {
+pub(super) fn valid(name: &str) -> bool {
     (3..=16).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
