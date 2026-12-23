@@ -17,8 +17,8 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// The configuration's file name, in the launcher's data folder.
@@ -356,20 +356,74 @@ fn is_game_jar(path: &Path) -> bool {
     }
 }
 
-/// What is left of a folder download's limits.
-struct Budget {
-    bytes: u64,
-    files: usize,
+/// How far the download has got, for the bar under the button.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Progress {
+    /// Files saved, and how many there are (0 while the folder is still being listed).
+    pub done: usize,
+    pub total: usize,
+    /// Bytes saved so far.
+    pub bytes: u64,
+    /// Once it has ended: where it was saved, or why it stopped.
+    pub finished: Option<Result<String, String>>,
 }
 
-/// Downloads the Drive folder `id` and its subfolders into `dir`. It stops at the first failure;
-/// downloading again replaces the files already there and leaves any others alone.
-fn download_folder(
+impl Progress {
+    /// From 0 to 1, by files: Drive's list gives no sizes.
+    pub fn fraction(&self) -> f32 {
+        match (&self.finished, self.total) {
+            (Some(Ok(_)), _) => 1.0,
+            (_, 0) => 0.0,
+            _ => (self.done as f32 / self.total as f32).min(1.0),
+        }
+    }
+}
+
+static PROGRESS: Mutex<Option<Progress>> = Mutex::new(None);
+static CHANGED: AtomicBool = AtomicBool::new(false);
+
+fn update(change: impl FnOnce(&mut Progress)) {
+    let mut progress = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    change(progress.get_or_insert_with(Progress::default));
+    CHANGED.store(true, Ordering::SeqCst);
+}
+
+/// The download under way or last ended, none before the first.
+pub fn progress() -> Option<Progress> {
+    PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether the progress moved since this was last asked, so the window draws again.
+pub fn progress_changed() -> bool {
+    CHANGED.swap(false, Ordering::SeqCst)
+}
+
+/// Counts the bytes read through it into the progress.
+struct Counted<R>(R);
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.0.read(buffer)?;
+        update(|p| p.bytes += count as u64);
+        Ok(count)
+    }
+}
+
+/// One file of a Drive folder, and where it goes.
+struct Wanted {
+    id: String,
+    path: PathBuf,
+}
+
+/// Lists the Drive folder `id` and its subfolders, as they will be laid out in `dir`. The whole
+/// list is read before anything is downloaded, so the progress bar knows where the end is.
+fn list_folder(
     agent: &ureq::Agent,
     id: &str,
     dir: &Path,
     depth: usize,
-    budget: &mut Budget,
+    folders: &mut Vec<PathBuf>,
+    files: &mut Vec<Wanted>,
 ) -> Result<(), String> {
     if depth > MAX_FOLDER_DEPTH {
         return Err("The folder is nested too deeply.".into());
@@ -386,13 +440,13 @@ fn download_folder(
     if depth == 0 && entries.is_empty() {
         return Err("The Drive folder has no files to download.".into());
     }
-    fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    folders.push(dir.to_path_buf());
     let mut used = HashSet::new();
     for entry in entries {
         let name = unused_name(safe_name(&entry.name), &mut used);
         let path = dir.join(&name);
         if entry.folder {
-            download_folder(agent, &entry.id, &path, depth + 1, budget)?;
+            list_folder(agent, &entry.id, &path, depth + 1, folders, files)?;
             continue;
         }
         if is_game_jar(&path) {
@@ -401,11 +455,30 @@ fn download_folder(
                     .into(),
             );
         }
-        budget.files = budget
-            .files
-            .checked_sub(1)
-            .ok_or("The folder has too many files.")?;
-        let url = format!("https://drive.google.com/uc?id={}", entry.id);
+        if files.len() >= MAX_FOLDER_FILES {
+            return Err("The folder has too many files.".into());
+        }
+        files.push(Wanted { id: entry.id, path });
+        // Says the listing is still going.
+        update(|_| {});
+    }
+    Ok(())
+}
+
+/// Downloads the Drive folder `id` and its subfolders into `dir`. It stops at the first failure;
+/// downloading again replaces the files already there and leaves any others alone.
+fn download_folder(agent: &ureq::Agent, id: &str, dir: &Path) -> Result<(), String> {
+    let (mut folders, mut files) = (Vec::new(), Vec::new());
+    list_folder(agent, id, dir, 0, &mut folders, &mut files)?;
+    for folder in &folders {
+        fs::create_dir_all(folder)
+            .map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
+    }
+    update(|p| p.total = files.len());
+    let mut left = MAX_FOLDER_BYTES;
+    for Wanted { id, path } in &files {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let url = format!("https://drive.google.com/uc?id={id}");
         let response = agent
             .get(&direct_url(&url))
             .call()
@@ -419,8 +492,9 @@ fn download_folder(
                 "Google Drive did not give {name} (it may not be shared, or its download limit was reached)."
             ));
         }
-        let max = budget.bytes.min(MAX_FOLDER_FILE_BYTES);
-        budget.bytes -= save_file(response.into_reader(), &path, max)?;
+        let max = left.min(MAX_FOLDER_FILE_BYTES);
+        left -= save_file(Counted(response.into_reader()), path, max)?;
+        update(|p| p.done += 1);
     }
     Ok(())
 }
@@ -432,7 +506,14 @@ pub fn download(config: &Config) -> Result<PathBuf, String> {
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("The download is already running.".into());
     }
+    update(|p| *p = Progress::default());
     let result = download_now(config);
+    update(|p| {
+        p.finished = Some(match &result {
+            Ok(path) => Ok(path.display().to_string()),
+            Err(error) => Err(error.clone()),
+        })
+    });
     BUSY.store(false, Ordering::SeqCst);
     result
 }
@@ -445,19 +526,16 @@ fn download_now(config: &Config) -> Result<PathBuf, String> {
         .build();
     if let Some(id) = folder_id(&config.url) {
         let destination = dir.join(&config.file_name);
-        let mut budget = Budget {
-            bytes: MAX_FOLDER_BYTES,
-            files: MAX_FOLDER_FILES,
-        };
-        download_folder(&agent, id, &destination, 0, &mut budget)?;
+        download_folder(&agent, id, &destination)?;
         return Ok(destination);
     }
     let response = agent
         .get(&direct_url(&config.url))
         .call()
         .map_err(|e| format!("Could not download {}: {e}", config.file_name))?;
+    update(|p| p.total = 1);
     save_verified(
-        response.into_reader(),
+        Counted(response.into_reader()),
         &dir,
         &config.file_name,
         Some(config.sha256.as_str()).filter(|h| !h.is_empty()),

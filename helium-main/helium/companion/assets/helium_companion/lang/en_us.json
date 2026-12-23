@@ -25,6 +25,7 @@
   "helium_companion.marker_saved": "Helium waypoint saved.",
   "helium_companion.marker_error": "Open a saved world or join a server by address to store a waypoint.",
   "helium_companion.file_error": "Helium could not update the waypoint file.",
+  "helium_companion.settings_error": "Helium could not read or save this setting.",
   "helium_companion.marker_cleared": "Helium waypoint cleared.",
   "helium_companion.party_title": "Helium Party",
   "helium_companion.party_send": "Send",

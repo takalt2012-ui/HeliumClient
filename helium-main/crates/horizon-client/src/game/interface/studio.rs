@@ -616,12 +616,13 @@ impl Game<'_> {
     /// The camera path among the debug lines, while Studio is up.
     pub(super) fn studio_camera_path(&self, gizmos: &mut horizon_client::gizmos::Gizmos) {
         if EDITOR && self.studio_up() {
-            horizon_client::studio::render_camera_path(
-                &self.studio.freecam.track,
-                gizmos,
-                None,
-                100,
-            );
+            let track = &self.studio.freecam.track;
+            // At most about 600 line pieces, however long the path is.
+            let span = match (track.keyframes.first(), track.keyframes.last()) {
+                (Some(first), Some(last)) => last.time_ms.saturating_sub(first.time_ms),
+                _ => 0,
+            };
+            horizon_client::studio::render_camera_path(track, gizmos, None, (span / 600).max(100));
         }
     }
 

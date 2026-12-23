@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 const LIMIT: usize = 32;
 
-fn path(host: &dyn ClientHost) -> Option<ConfigPath> {
+/// The waypoint file, and the one an earlier version wrote for an address typed with the
+/// default port.
+fn paths(host: &dyn ClientHost) -> Option<(ConfigPath, Option<ConfigPath>)> {
     fn encode(value: &str) -> String {
         // Bound each filesystem component, including for long DNS and save names.
         value
@@ -16,6 +18,7 @@ fn path(host: &dyn ClientHost) -> Option<ConfigPath> {
             .join("/")
     }
     let server = host.client_session().client_server()?;
+    let mut legacy = None;
     let (group, key) = if let Some(save) = server.save_folder {
         ("saves", save)
     } else {
@@ -24,15 +27,23 @@ fn path(host: &dyn ClientHost) -> Option<ConfigPath> {
         if addr.is_empty() || addr.starts_with("friend:") || addr.contains(['<', '>', '…']) {
             return None;
         }
-        ("servers", addr.to_ascii_lowercase())
+        let typed = addr.to_ascii_lowercase();
+        let plain = typed.strip_suffix(":25565").unwrap_or(&typed).to_owned();
+        if plain != typed {
+            legacy = Some(typed);
+        }
+        ("servers", plain)
     };
-    ConfigPath::new(&format!(
-        "markers/{}/{}/dimension/{}.json",
-        group,
-        encode(&key),
-        encode(host.dimension())
-    ))
-    .ok()
+    let file = |key: &str| {
+        ConfigPath::new(&format!(
+            "markers/{}/{}/dimension/{}.json",
+            group,
+            encode(key),
+            encode(host.dimension())
+        ))
+        .ok()
+    };
+    Some((file(&key)?, legacy.and_then(|key| file(&key))))
 }
 
 #[derive(Default)]
@@ -45,14 +56,20 @@ pub struct Markers {
 
 impl Markers {
     fn sync(&mut self, host: &dyn ClientHost) {
-        let path = path(host);
+        let (path, legacy) = paths(host).map_or((None, None), |(p, l)| (Some(p), l));
         if self.path == path {
             return;
         }
         self.manual.clear();
         self.readable = true;
         if let Some(p) = &path {
-            match host.data_files().read(p) {
+            let mut read = host.data_files().read(p);
+            if matches!(read, Err(ConfigFileError::NotFound))
+                && let Some(old) = &legacy
+            {
+                read = host.data_files().read(old);
+            }
+            match read {
                 Ok(bytes) => match serde_json::from_slice::<BTreeMap<String, [i32; 3]>>(&bytes) {
                     Ok(points) if points.len() <= LIMIT && points.keys().all(|s| valid_name(s)) => {
                         self.manual = points

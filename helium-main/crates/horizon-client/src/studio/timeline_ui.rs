@@ -399,9 +399,12 @@ impl TimelineUi {
         style::well(batch, atlas, ruler_rect);
 
         // Draw second tick marks and labels
-        let sec_step = 1.0; // 1s ticks
         let total_secs = (self.duration_ms as f32 / 1000.0).max(1.0);
         let px_per_sec = w / total_secs;
+        // Ticks and labels stay far enough apart to read, so a long replay draws no more of
+        // them than a short one.
+        let (tick_secs, label_secs) = ruler_steps(px_per_sec);
+        let sec_step = tick_secs as f32;
 
         let mut sec = 0.0;
         while sec <= total_secs {
@@ -410,13 +413,7 @@ impl TimelineUi {
                 // Major tick line
                 style::fill(batch, atlas, [tx, y + 8.0, 1.0, 8.0], style::head_rule());
                 // Label every 2 or 5 seconds depending on width
-                let is_labeled = if total_secs > 60.0 {
-                    (sec as u32).is_multiple_of(10)
-                } else if total_secs > 20.0 {
-                    (sec as u32).is_multiple_of(5)
-                } else {
-                    (sec as u32).is_multiple_of(2)
-                };
+                let is_labeled = (sec as u32).is_multiple_of(label_secs);
 
                 if is_labeled {
                     let seconds = (sec as u32).to_string();
@@ -785,6 +782,18 @@ impl TimelineUi {
         self.dragging_keyframe = None;
         seek.unwrap_or(TimelineAction::None)
     }
+}
+
+/// Seconds between the ruler's ticks and between its labels.
+fn ruler_steps(px_per_sec: f32) -> (u32, u32) {
+    const STEPS: [u32; 13] = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+    let wide = |step: u32, px: f32| step as f32 * px_per_sec >= px;
+    let tick = STEPS.into_iter().find(|&s| wide(s, 4.0)).unwrap_or(3600);
+    let label = STEPS
+        .into_iter()
+        .find(|&s| s.is_multiple_of(tick) && wide(s, 28.0))
+        .unwrap_or(3600);
+    (tick, label)
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@ use mod_api::{ClientHost, Text};
 
 pub struct Chat {
     pub widgets: Widgets,
-    field: WidgetId,
+    pub field: WidgetId,
     send: WidgetId,
 }
 

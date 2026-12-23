@@ -17,7 +17,7 @@ struct Rule {
 }
 
 const USAGE: &str = "helium_companion.trigger_usage";
-const FILE_ERROR: &str = "helium_companion.file_error";
+const FILE_ERROR: &str = "helium_companion.settings_error";
 type Rules = [Option<Rule>; 3];
 
 #[derive(Default)]

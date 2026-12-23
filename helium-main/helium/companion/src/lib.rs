@@ -96,6 +96,7 @@ struct State {
     open_page: Option<Page>,
     page: Page,
     screen: Option<CompanionScreen>,
+    screen_size: [f32; 2],
     action: Option<screens::Action>,
 }
 
@@ -266,15 +267,6 @@ impl State {
                 ticks % 1000 * 60 / 1000
             ));
         }
-        if self.started.is_some() || self.elapsed > 0 {
-            let ms = self.elapsed + self.started.map_or(0, |at| now.saturating_sub(at));
-            self.labels.push(format!(
-                "{:02}:{:02}.{:01}",
-                ms / 60000,
-                ms / 1000 % 60,
-                ms / 100 % 10
-            ));
-        }
         if self.enabled.contains("inventory_count")
             || self.enabled.contains("totem_count")
             || self.enabled.contains("healing_count")
@@ -298,7 +290,10 @@ impl State {
             ));
         }
         if self.enabled.contains("item_tracker") {
-            self.item_tracker.sample(host, now, &mut self.labels);
+            // A stack held on an inventory screen's cursor is not a loss.
+            if host.playing() {
+                self.item_tracker.sample(host, now, &mut self.labels);
+            }
         } else {
             self.item_tracker = item_tracker::ItemTracker::default();
         }
@@ -614,10 +609,15 @@ impl Hooks for Companion {
                 }
             }
             cmd if cmd.starts_with("helium_party ") => {
-                state.link = Link::attach(host, cmd.trim_start_matches("helium_party ").trim());
+                // A mistyped code keeps the party already joined.
+                let link = Link::attach(host, cmd.trim_start_matches("helium_party ").trim());
+                let linked = link.is_some();
+                if linked {
+                    state.link = link;
+                }
                 notice(
                     host,
-                    if state.link.is_some() {
+                    if linked {
                         "helium_companion.party_linked"
                     } else {
                         "helium_companion.party_enable"
@@ -653,7 +653,8 @@ impl Hooks for Companion {
         } else {
             state.zoom = zoom::Session::default();
         }
-        if !host.playing() && host.mod_screen() != Some(ID) {
+        // Party, voice and readouts carry on behind the inventory, chat and pause screens.
+        if host.local_player().is_none() && host.mod_screen() != Some(ID) {
             return;
         }
         if host.playing() {
@@ -703,7 +704,10 @@ impl Hooks for Companion {
         if host.consume_click(ID, "keys") {
             state.open_page = Some(Page::Keys);
         }
-        if let Some(page) = state.open_page.take() {
+        // A page asked for in chat waits until the chat screen has closed.
+        if (host.playing() || host.mod_screen() == Some(ID))
+            && let Some(page) = state.open_page.take()
+        {
             state.page = page;
             state.screen = None;
             drop(state);
@@ -758,7 +762,6 @@ impl Hooks for Companion {
         state.markers = Markers::default();
         state.location = location::Location::default();
         state.item_tracker = item_tracker::ItemTracker::default();
-        state.combat_stats = kill_sound::CombatStats::default();
         if let Some(link) = &mut state.link {
             link.clear_markers();
         }
@@ -766,6 +769,15 @@ impl Hooks for Companion {
         state.labels.clear();
         state.screen = None;
         state.action = None;
+    }
+
+    // Kept across dimension changes; a new connection starts again.
+    fn client_player_logging_out(
+        &self,
+        _: &mut dyn ClientHost,
+        _: &mut ClientPlayerLoggingOutEvent<'_>,
+    ) {
+        self.0.lock().unwrap().combat_stats = kill_sound::CombatStats::default();
     }
 
     fn gui_render_post(&self, host: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
@@ -810,6 +822,20 @@ impl Hooks for Companion {
             event
                 .batch
                 .text(text, [x, top + i as f32 * 10.], 0xffede8ff, true);
+        }
+        // Read here, every frame, so the tenths run smoothly.
+        if state.started.is_some() || state.elapsed > 0 {
+            let now = host.millis();
+            let ms = state.elapsed + state.started.map_or(0, |at| now.saturating_sub(at));
+            let text = format!(
+                "{:02}:{:02}.{:01}",
+                ms / 60000,
+                ms / 1000 % 60,
+                ms / 100 % 10
+            );
+            let x = (width - event.batch.text_width(&text) - 6.).max(2.);
+            let y = top + state.labels.len() as f32 * 10.;
+            event.batch.text(&text, [x, y], 0xffede8ff, true);
         }
     }
 
@@ -1033,9 +1059,19 @@ impl Hooks for Companion {
         let [w, h] = event.draw.size();
         let mut state = self.0.lock().unwrap();
         let page = state.page;
+        // A resized window lays the panel out again, keeping what was typed.
+        let typed = if state.screen_size != [w, h] {
+            state.screen.take().and_then(|screen| screen.typed())
+        } else {
+            None
+        };
+        state.screen_size = [w, h];
         let screen = state
             .screen
             .get_or_insert_with(|| CompanionScreen::new(page, host, w, h));
+        if let Some(typed) = typed {
+            screen.set_typed(&typed);
+        }
         screen.draw(host, event.draw, event.screen.mouse);
     }
     fn screen_mouse_button_pressed_pre(
@@ -1046,6 +1082,19 @@ impl Hooks for Companion {
         self.input(host, |w| {
             w.mouse_pressed(host, event.screen.mouse, event.button, event.modifiers)
         })
+    }
+    fn screen_mouse_scrolled_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseScrolledPreEvent<'_>,
+    ) -> Flow {
+        if host.mod_screen() != Some(ID) {
+            return Flow::Continue;
+        }
+        match &mut self.0.lock().unwrap().screen {
+            Some(screen) if screen.scroll(event.scroll[1]) => Flow::Cancel,
+            _ => Flow::Continue,
+        }
     }
     fn screen_mouse_button_released_pre(
         &self,

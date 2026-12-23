@@ -67,7 +67,7 @@ impl Species {
     ) -> Result<(), &'static str> {
         self.load(host);
         if !self.readable {
-            return Err("helium_companion.file_error");
+            return Err("helium_companion.settings_error");
         }
         let kind = if kind.contains(':') {
             kind.to_owned()
@@ -103,10 +103,10 @@ impl Species {
         if rules.len() > 256 {
             return Err("helium_companion.outline_limit");
         }
-        let data = serde_json::to_vec(&rules).map_err(|_| "helium_companion.file_error")?;
+        let data = serde_json::to_vec(&rules).map_err(|_| "helium_companion.settings_error")?;
         host.data_files()
             .write(&Self::path(), &data)
-            .map_err(|_| "helium_companion.file_error")?;
+            .map_err(|_| "helium_companion.settings_error")?;
         self.rules = rules;
         Ok(())
     }

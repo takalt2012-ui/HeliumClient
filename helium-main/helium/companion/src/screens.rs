@@ -49,6 +49,37 @@ impl Screen {
             }
         }
     }
+    /// What is in the page's text field.
+    pub fn typed(&self) -> Option<String> {
+        let field = match self {
+            Self::Party(chat) => chat.widgets.text_field(chat.field),
+            Self::Keys(keys) => keys.widgets.text_field(keys.field),
+            Self::Quickplay(_) => None,
+        };
+        field.map(|field| field.value().to_owned())
+    }
+    pub fn set_typed(&mut self, value: &str) {
+        let field = match self {
+            Self::Party(chat) => chat.widgets.text_field_mut(chat.field),
+            Self::Keys(keys) => keys.widgets.text_field_mut(keys.field),
+            Self::Quickplay(_) => None,
+        };
+        if let Some(field) = field {
+            field.set_value(value);
+        }
+    }
+    /// Turns the key search's pages with the wheel; whether the page took it.
+    pub fn scroll(&mut self, wheel: f32) -> bool {
+        let Self::Keys(keys) = self else {
+            return false;
+        };
+        if wheel > 0. {
+            keys.change(Outcome::Pressed(keys.previous));
+        } else if wheel < 0. {
+            keys.change(Outcome::Pressed(keys.next));
+        }
+        true
+    }
     pub fn draw(&mut self, host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2]) {
         let [w, h] = draw.size();
         match self {

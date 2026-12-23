@@ -177,6 +177,10 @@ impl Launcher {
                     .children(companion)
                     .child(details),
             )
+            .children(
+                horizon_launcher::companion_mod::progress()
+                    .map(|progress| self.download_bar(&progress)),
+            )
             .children(horizon_launcher::companion_mod::problem().map(|problem| {
                 text(theme::CAPTION).text_color(t.muted).child(trf(
                     "Download JAR button is off: {problem}",
@@ -192,6 +196,46 @@ impl Launcher {
                             .child(config.description.clone())
                     }),
             )
+    }
+
+    /// The download's bar and what it says; it stays after the end, so nobody has to guess.
+    fn download_bar(&self, progress: &horizon_launcher::companion_mod::Progress) -> Div {
+        let t = self.theme;
+        let megabytes = progress.bytes / 1_000_000;
+        let (said, color) = match &progress.finished {
+            Some(Ok(path)) => (
+                trf("Download finished. Saved to {name}", &[("name", path)]),
+                t.ink,
+            ),
+            Some(Err(error)) => (trf("Download stopped: {error}", &[("error", error)]), t.ink),
+            None if progress.total == 0 => (tr("Looking through the folder…").to_string(), t.muted),
+            None => (
+                trf(
+                    "Downloading: {done} of {total} files, {size} MB. Don't close Helium.",
+                    &[
+                        ("done", &progress.done.to_string()),
+                        ("total", &progress.total.to_string()),
+                        ("size", &megabytes.to_string()),
+                    ],
+                ),
+                t.muted,
+            ),
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div().w_full().h(px(8.)).rounded(px(4.)).bg(t.rule).child(
+                    div()
+                        .h_full()
+                        .rounded(px(4.))
+                        .bg(t.ink)
+                        .w(gpui::relative(progress.fraction())),
+                ),
+            )
+            .child(text(theme::CAPTION).text_color(color).child(said))
     }
 
     fn owner_cancel_label(&self) -> &'static str {
