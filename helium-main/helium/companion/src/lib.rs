@@ -1091,10 +1091,12 @@ impl Hooks for Companion {
         if host.mod_screen() != Some(ID) {
             return Flow::Continue;
         }
-        match &mut self.0.lock().unwrap().screen {
-            Some(screen) if screen.scroll(event.scroll[1] as f32) => Flow::Cancel,
-            _ => Flow::Continue,
-        }
+        let mut state = self.0.lock().unwrap();
+        let taken = state
+            .screen
+            .as_mut()
+            .is_some_and(|screen| screen.scroll(event.scroll[1] as f32));
+        if taken { Flow::Cancel } else { Flow::Continue }
     }
     fn screen_mouse_button_released_pre(
         &self,
