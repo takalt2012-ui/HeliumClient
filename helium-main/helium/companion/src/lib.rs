@@ -775,7 +775,7 @@ impl Hooks for Companion {
     fn client_player_logging_out(
         &self,
         _: &mut dyn ClientHost,
-        _: &mut ClientPlayerLoggingOutEvent<'_>,
+        _: &mut ClientPlayerLoggingOutEvent,
     ) {
         self.0.lock().unwrap().combat_stats = kill_sound::CombatStats::default();
     }
@@ -1092,7 +1092,7 @@ impl Hooks for Companion {
             return Flow::Continue;
         }
         match &mut self.0.lock().unwrap().screen {
-            Some(screen) if screen.scroll(event.scroll[1]) => Flow::Cancel,
+            Some(screen) if screen.scroll(event.scroll[1] as f32) => Flow::Cancel,
             _ => Flow::Continue,
         }
     }
