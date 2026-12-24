@@ -622,7 +622,13 @@ impl Game<'_> {
                 (Some(first), Some(last)) => last.time_ms.saturating_sub(first.time_ms),
                 _ => 0,
             };
-            horizon_client::studio::render_camera_path(track, gizmos, None, (span / 600).max(100));
+            let selected = self.studio.timeline.selected_keyframe;
+            horizon_client::studio::render_camera_path(
+                track,
+                gizmos,
+                selected,
+                (span / 600).max(100),
+            );
         }
     }
 

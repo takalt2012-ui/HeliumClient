@@ -756,19 +756,15 @@ impl TimelineUi {
             && idx < freecam.track.keyframes.len()
         {
             let target_time = time_ms.min(u32::MAX as u64) as u32;
-            freecam.track.keyframes[idx].time_ms = target_time;
-            // Keep keyframes sorted by time
-            freecam.track.keyframes.sort_by_key(|k| k.time_ms);
-            // Re-find the selected keyframe index
-            if let Some(pos) = freecam
-                .track
-                .keyframes
-                .iter()
-                .position(|k| k.time_ms == target_time)
-            {
-                self.selected_keyframe = Some(pos);
-                self.dragging_keyframe = Some(pos);
-            }
+            // Taken out and put back by its new time, so the drag keeps hold of this one even
+            // when another keyframe has the same time.
+            let keyframes = &mut freecam.track.keyframes;
+            let mut moved = keyframes.remove(idx);
+            moved.time_ms = target_time;
+            let pos = keyframes.partition_point(|k| k.time_ms < target_time);
+            keyframes.insert(pos, moved);
+            self.selected_keyframe = Some(pos);
+            self.dragging_keyframe = Some(pos);
             return TimelineAction::KeyframeMoved;
         }
 
