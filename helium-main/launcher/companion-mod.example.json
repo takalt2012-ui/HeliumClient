@@ -1,7 +1,6 @@
-{
   "button": "Download",
-  "description": "",
+  "description": "Downloads and extracts the Helium client files.",
   "file_name": "Helium client",
-  "url": "https://drive.google.com/drive/folders/1Lw96EpZ-UWf5uLPC1DPUZOt51lWBa0hN",
-  "sha256": ""
+  "url": "https://github.com/takalt2012-ui/HeliumClient/releases/download/files-v1/Helium.client.-20261224T042420Z-1-001.zip",
+  "sha256": "0788b96e310673ff73e99d446912edece47ab1a9be95c898ed9325f3aa4c85d9"
 }
