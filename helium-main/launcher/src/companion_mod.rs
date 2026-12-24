@@ -30,6 +30,10 @@ const MAX_FOLDER_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_FOLDER_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 const MAX_FOLDER_FILES: usize = 20_000;
 const MAX_FOLDER_DEPTH: usize = 16;
+/// Seconds to wait before each further try of a request Drive did not answer properly.
+const RETRY_WAITS: [u64; 3] = [5, 20, 60];
+/// Kept in the folder while a download is unfinished, so the next one carries on from it.
+const UNFINISHED: &str = ".helium-download-incomplete";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -428,15 +432,17 @@ fn list_folder(
     if depth > MAX_FOLDER_DEPTH {
         return Err("The folder is nested too deeply.".into());
     }
-    let html = agent
-        .get(&format!(
-            "https://drive.google.com/embeddedfolderview?id={id}"
-        ))
-        .call()
-        .map_err(|e| format!("Could not list the Drive folder: {e}"))?
-        .into_string()
-        .map_err(|e| format!("Could not read the Drive folder list: {e}"))?;
-    let entries = parse_listing(&html)?;
+    let entries = retry(&RETRY_WAITS, || {
+        let html = agent
+            .get(&format!(
+                "https://drive.google.com/embeddedfolderview?id={id}"
+            ))
+            .call()
+            .map_err(|e| format!("Could not list the Drive folder: {e}"))?
+            .into_string()
+            .map_err(|e| format!("Could not read the Drive folder list: {e}"))?;
+        parse_listing(&html)
+    })?;
     if depth == 0 && entries.is_empty() {
         return Err("The Drive folder has no files to download.".into());
     }
@@ -465,8 +471,40 @@ fn list_folder(
     Ok(())
 }
 
-/// Downloads the Drive folder `id` and its subfolders into `dir`. It stops at the first failure;
-/// downloading again replaces the files already there and leaves any others alone.
+/// Runs `attempt`, and again after each of `waits` seconds while it fails.
+fn retry<T>(waits: &[u64], mut attempt: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    for wait in waits {
+        if let Ok(value) = attempt() {
+            return Ok(value);
+        }
+        std::thread::sleep(Duration::from_secs(*wait));
+    }
+    attempt()
+}
+
+/// Downloads one file of a Drive folder to `path` and returns its size.
+fn download_file(agent: &ureq::Agent, id: &str, path: &Path, max: u64) -> Result<u64, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let url = format!("https://drive.google.com/uc?id={id}");
+    let response = agent
+        .get(&direct_url(&url))
+        .call()
+        .map_err(|e| format!("Could not download {name}: {e}"))?;
+    // Drive answers with a web page instead of the file when it is not shared or over quota.
+    let lower = name.to_ascii_lowercase();
+    if response.content_type() == "text/html"
+        && !(lower.ends_with(".html") || lower.ends_with(".htm"))
+    {
+        return Err(format!(
+            "Google Drive did not give {name} (it may not be shared, or its download limit was reached)."
+        ));
+    }
+    save_file(Counted(response.into_reader()), path, max)
+}
+
+/// Downloads the Drive folder `id` and its subfolders into `dir`. A file that still fails after
+/// a few tries stops it, and downloading again carries on with the files that are missing. After
+/// a finished download, another one replaces the files and leaves any others alone.
 fn download_folder(agent: &ureq::Agent, id: &str, dir: &Path) -> Result<(), String> {
     let (mut folders, mut files) = (Vec::new(), Vec::new());
     list_folder(agent, id, dir, 0, &mut folders, &mut files)?;
@@ -474,28 +512,24 @@ fn download_folder(agent: &ureq::Agent, id: &str, dir: &Path) -> Result<(), Stri
         fs::create_dir_all(folder)
             .map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
     }
+    let unfinished = dir.join(UNFINISHED);
+    let resuming = unfinished.exists();
+    fs::write(&unfinished, b"")
+        .map_err(|e| format!("Could not write in {}: {e}", dir.display()))?;
     update(|p| p.total = files.len());
     let mut left = MAX_FOLDER_BYTES;
     for Wanted { id, path } in &files {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let url = format!("https://drive.google.com/uc?id={id}");
-        let response = agent
-            .get(&direct_url(&url))
-            .call()
-            .map_err(|e| format!("Could not download {name}: {e}"))?;
-        // Drive answers with a web page instead of the file when it is not shared or over quota.
-        let lower = name.to_ascii_lowercase();
-        if response.content_type() == "text/html"
-            && !(lower.ends_with(".html") || lower.ends_with(".htm"))
-        {
-            return Err(format!(
-                "Google Drive did not give {name} (it may not be shared, or its download limit was reached)."
-            ));
+        // A file is only given its name once it is whole (`save_file`).
+        if !(resuming && path.is_file()) {
+            let max = left.min(MAX_FOLDER_FILE_BYTES);
+            let size = retry(&RETRY_WAITS, || download_file(agent, id, path, max))
+                .map_err(|e| format!("{e} Press Download again to carry on from here."))?;
+            left -= size;
         }
-        let max = left.min(MAX_FOLDER_FILE_BYTES);
-        left -= save_file(Counted(response.into_reader()), path, max)?;
         update(|p| p.done += 1);
     }
+    // Left behind, it only makes the next download skip the files already here.
+    let _ = fs::remove_file(&unfinished);
     Ok(())
 }
 
@@ -682,6 +716,21 @@ mod tests {
         let mut used = HashSet::new();
         assert_eq!(unused_name("a.jar".into(), &mut used), "a.jar");
         assert_eq!(unused_name("A.jar".into(), &mut used), "A (2).jar");
+    }
+
+    #[test]
+    fn a_failed_request_is_tried_again() {
+        let mut tries = 0;
+        let answer = retry(&[0, 0], || {
+            tries += 1;
+            if tries < 3 {
+                Err("no".into())
+            } else {
+                Ok(tries)
+            }
+        });
+        assert_eq!(answer, Ok(3));
+        assert_eq!(retry(&[0], || Err::<(), _>("no".into())), Err("no".into()));
     }
 
     #[test]
