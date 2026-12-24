@@ -367,7 +367,9 @@ impl Game<'_> {
                     time_ms.max(current)
                 };
                 self.studio.timeline.current_time_ms = time_ms;
-                if let Err(error) = self.seek_studio_replay_spread(time_ms.min(u32::MAX as u64) as u32) {
+                if let Err(error) =
+                    self.seek_studio_replay_spread(time_ms.min(u32::MAX as u64) as u32)
+                {
                     log::warn!("Studio timeline seek failed: {error}");
                 }
             }
