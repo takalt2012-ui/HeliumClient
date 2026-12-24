@@ -1090,7 +1090,7 @@ mod tests {
         // Another file with that name is refused and the saved one stays.
         let other = b"PK\x03\x04 something else";
         let error = save_verified(&other[..], dir, "m.jar", Some(&sha(JAR)), 1000).unwrap_err();
-        assert!(error.contains("checksum"), "{error}");
+        assert!(error.contains("SHA-256"), "{error}");
         assert_eq!(fs::read(dir.join("m.jar")).unwrap(), JAR);
         assert!(!dir.join("m.jar.part").exists());
         // A web page (a Drive page for a file that is not shared) is named as one.
