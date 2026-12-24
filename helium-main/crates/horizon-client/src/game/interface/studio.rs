@@ -373,6 +373,16 @@ impl Game<'_> {
                     log::warn!("Studio timeline seek failed: {error}");
                 }
             }
+            // At the end there is nothing left to play: start over.
+            TimelineAction::TogglePlay
+                if self.replay.driver.as_ref().is_some_and(|r| r.is_finished()) =>
+            {
+                if let Some(replay) = self.replay.driver.as_mut() {
+                    replay.set_paused(false);
+                }
+                self.studio.timeline.playing = true;
+                self.handle_studio_timeline_action(TimelineAction::Seek(0));
+            }
             TimelineAction::TogglePlay => {
                 self.studio.timeline.playing = !self.studio.timeline.playing;
                 if let Some(replay) = self.replay.driver.as_mut() {

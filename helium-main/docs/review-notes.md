@@ -5,12 +5,17 @@ write the findings here, stop. Nothing here has been compiled or run unless it s
 
 ## Open
 
+- A recording started mid-session leaves out entities' status effects and attributes (size, max
+  health and so on): `studio/entity_mirror.rs` does not keep them.
+- Replay looping is never switched on; if it is, it would restart without rebuilding the world
+  (`studio/replay.rs`, `advance`).
 - Rewinding a replay still rebuilds from the start, so it takes as long as before; it no longer
   blocks the window while applying packets. Needs testing in the app. Snapshots during playback
   would make it faster.
 
 ## Fixed
 
+- Piece 2: Play did nothing once a replay had reached its end.
 - Recording stopped for good if the writer fell 2048 packets behind.
 - Free camera: the wheel did not change speed; locking to an empty path froze the camera;
   Shift did not go down and left Ctrl did not boost.
@@ -24,10 +29,10 @@ Done:
 
 1. Replay studio: `studio/spline.rs`, `camera.rs`, `configuration.rs`. Fixed the yaw bug and a
    comment that called the spline "centripetal".
+2. Replay studio: `studio/replay.rs`, `recorder.rs`, `snapshot.rs`, `entity_mirror.rs`
 
 Next, in order:
 
-2. Replay studio: `studio/replay.rs`, `recorder.rs`, `snapshot.rs`, `entity_mirror.rs`
 3. Replay studio: `studio/mcpr.rs`
 4. Replay studio: `studio/timeline_ui.rs`, `topbar.rs`, `path_render.rs`
 5. Replay studio glue: `game/interface/studio.rs`, `game/runtime/replay.rs`
