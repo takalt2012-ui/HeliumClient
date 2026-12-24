@@ -71,9 +71,15 @@ impl StudioFreecam {
         self.velocity = glam::DVec3::ZERO;
     }
 
+    /// Whether the path is moving the camera. A lock with no keyframes moves nothing, so it
+    /// must not hold the mouse and keys either.
+    fn path_drives(&self) -> bool {
+        self.locked_to_path && !self.track.is_empty()
+    }
+
     /// Rotate camera by mouse motion delta.
     pub fn turn(&mut self, dyaw: f32, dpitch: f32) {
-        if !self.active || self.locked_to_path {
+        if !self.active || self.path_drives() {
             return;
         }
         self.yaw = (self.yaw + dyaw).rem_euclid(360.0);
@@ -101,7 +107,7 @@ impl StudioFreecam {
         fast_boost: bool,
         delta_secs: f64,
     ) {
-        if !self.active || self.locked_to_path {
+        if !self.active || self.path_drives() {
             return;
         }
 

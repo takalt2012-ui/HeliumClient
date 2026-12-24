@@ -10532,6 +10532,13 @@ impl Game<'_> {
                     // MouseHandler.onScroll: the hotbar (or the spectator
                     // menu) takes the wheel only when no screen is open; a
                     // book, lectern, sign or prompt drawn over gameplay is one.
+                    // In the free camera the wheel sets how fast it flies.
+                    if self.studio.flying() && self.hotbar_takes_wheel() {
+                        if d != 0.0 {
+                            self.studio.freecam.adjust_speed(if d > 0.0 { 1 } else { -1 });
+                        }
+                        return Ok(());
+                    }
                     if self.hotbar_takes_wheel() {
                         let scroll =
                             self.mouse

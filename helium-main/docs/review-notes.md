@@ -11,6 +11,9 @@ write the findings here, stop. Nothing here has been compiled or run unless it s
 
 ## Fixed
 
+- Recording stopped for good if the writer fell 2048 packets behind.
+- Free camera: the wheel did not change speed; locking to an empty path froze the camera;
+  Shift did not go down and left Ctrl did not boost.
 - Dragging a camera keyframe could switch to another with the same time.
 - The selected keyframe was not highlighted on the camera path.
 - Piece 1: the camera path mirrored the yaw between keyframes (`studio/spline.rs`, `quat_to_euler`).

@@ -106,7 +106,9 @@ enum RecordCommand {
     Stop,
 }
 
-const RECORD_QUEUE_PACKETS: usize = 2048;
+/// Packets waiting for the writer. Joining a world or flying fast sends thousands at once, and
+/// a full queue ends the recording.
+const RECORD_QUEUE_PACKETS: usize = 65_536;
 
 /// Asynchronous packet recorder that writes `.mcpr` sessions on a worker thread.
 pub struct StudioRecorder {

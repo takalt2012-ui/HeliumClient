@@ -130,6 +130,8 @@ fn studio_freecam_movement_key(key: KeyCode) -> bool {
             | KeyCode::KeyE
             | KeyCode::KeyQ
             | KeyCode::Space
+            | KeyCode::ShiftLeft
+            | KeyCode::ControlLeft
             | KeyCode::ControlRight
     )
 }

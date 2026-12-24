@@ -764,8 +764,10 @@ impl Game<'_> {
         let held = |key| f64::from(u8::from(self.keys.raw(&key)));
         let forward = held(KeyCode::KeyW) - held(KeyCode::KeyS);
         let strafe = held(KeyCode::KeyD) - held(KeyCode::KeyA);
-        let vertical = held(KeyCode::KeyE) - held(KeyCode::KeyQ) + held(KeyCode::Space);
-        let fast = self.keys.raw(&KeyCode::ControlRight);
+        let down = self.keys.raw(&KeyCode::KeyQ) || self.keys.raw(&KeyCode::ShiftLeft);
+        let up = self.keys.raw(&KeyCode::KeyE) || self.keys.raw(&KeyCode::Space);
+        let vertical = f64::from(u8::from(up)) - f64::from(u8::from(down));
+        let fast = self.keys.raw(&KeyCode::ControlLeft) || self.keys.raw(&KeyCode::ControlRight);
         self.studio.freecam.update_flight_motion(
             forward,
             strafe,
