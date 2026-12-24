@@ -200,26 +200,46 @@ impl Launcher {
 
     /// The download's bar and what it says; it stays after the end, so nobody has to guess.
     fn download_bar(&self, progress: &horizon_launcher::companion_mod::Progress) -> Div {
+        use horizon_launcher::companion_mod::Stage;
         let t = self.theme;
-        let megabytes = progress.bytes / 1_000_000;
+        let size = (progress.bytes / 1_000_000).to_string();
+        let done = progress.done.to_string();
+        let total = progress.total.to_string();
         let (said, color) = match &progress.finished {
             Some(Ok(path)) => (
                 trf("Download finished. Saved to {name}", &[("name", path)]),
                 t.ink,
             ),
             Some(Err(error)) => (trf("Download stopped: {error}", &[("error", error)]), t.ink),
-            None if progress.total == 0 => (tr("Looking through the folder…").to_string(), t.muted),
-            None => (
-                trf(
-                    "Downloading: {done} of {total} files, {size} MB. Don't close Helium.",
-                    &[
-                        ("done", &progress.done.to_string()),
-                        ("total", &progress.total.to_string()),
-                        ("size", &megabytes.to_string()),
-                    ],
-                ),
-                t.muted,
-            ),
+            None => {
+                let said = match progress.stage {
+                    Stage::Listing => tr("Looking through the folder…").to_string(),
+                    Stage::Files => trf(
+                        "Downloading: {done} of {total} files, {size} MB. Don't close Helium.",
+                        &[("done", &done), ("total", &total), ("size", &size)],
+                    ),
+                    Stage::Download if progress.total_bytes > 0 => trf(
+                        "Downloading: {size} of {all} MB ({percent}%). Don't close Helium.",
+                        &[
+                            ("size", &size),
+                            ("all", &(progress.total_bytes / 1_000_000).to_string()),
+                            (
+                                "percent",
+                                &((progress.fraction() * 100.0) as u32).to_string(),
+                            ),
+                        ],
+                    ),
+                    Stage::Download => trf(
+                        "Downloading: {size} MB. Don't close Helium.",
+                        &[("size", &size)],
+                    ),
+                    Stage::Extract => trf(
+                        "Unpacking: {done} of {total} files. Don't close Helium.",
+                        &[("done", &done), ("total", &total)],
+                    ),
+                };
+                (said, t.muted)
+            }
         };
         div()
             .w_full()

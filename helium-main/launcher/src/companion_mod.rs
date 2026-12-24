@@ -14,9 +14,9 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -57,10 +57,15 @@ pub fn default_config() -> Config {
         button: "Download".into(),
         description: "Downloads and extracts the Helium client files.".into(),
         file_name: "Helium client".into(),
-        url: "https://github.com/takalt2012-ui/HeliumClient/releases/download/files-v1/Helium.client.-20261224T042420Z-1-001.zip".into(),
-        sha256: "0788b96e310673ff73e99d446912edece47ab1a9be95c898ed9325f3aa4c85d9".into(),
+        url: DEFAULT_URL.into(),
+        sha256: String::new(),
     }
 }
+
+/// The release archive of Helium's own files. It must hold nothing of Mojang's: a release is
+/// public, and the game's files may not be passed on.
+const DEFAULT_URL: &str =
+    "https://github.com/takalt2012-ui/HeliumClient/releases/download/files-v2/Helium-client.zip";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SourceKind {
@@ -77,13 +82,11 @@ fn is_zip_url(url: &str) -> bool {
         .ends_with(".zip")
 }
 
-fn source_kind(url: &str, file_name: &str) -> SourceKind {
+fn source_kind(url: &str) -> SourceKind {
     if folder_id(url).is_some() {
         SourceKind::DriveFolder
     } else if is_zip_url(url) {
         SourceKind::Zip
-    } else if file_name.to_ascii_lowercase().ends_with(".jar") {
-        SourceKind::Jar
     } else {
         SourceKind::Jar
     }
@@ -121,10 +124,13 @@ pub fn parse(json: &str) -> Result<Config, String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '));
 
-    match source_kind(&config.url, name) {
+    match source_kind(&config.url) {
         SourceKind::DriveFolder => {
             if !plain_folder_name {
-                return Err("\"file_name\" must be a plain folder name (letters, digits, spaces, . _ -)".into());
+                return Err(
+                    "\"file_name\" must be a plain folder name (letters, digits, spaces, . _ -)"
+                        .into(),
+                );
             }
             if !config.sha256.is_empty() {
                 return Err("\"sha256\" must be empty for a Google Drive folder link".into());
@@ -228,8 +234,7 @@ pub fn save_verified(
             fs::remove_file(&destination)
                 .map_err(|e| format!("Could not replace the existing JAR: {e}"))?;
         }
-        fs::rename(&partial, &destination)
-            .map_err(|e| format!("Could not save the JAR: {e}"))
+        fs::rename(&partial, &destination).map_err(|e| format!("Could not save the JAR: {e}"))
     })();
 
     if result.is_err() {
@@ -373,63 +378,98 @@ fn save_file(mut reader: impl Read, path: &Path, max: u64) -> Result<u64, String
     result
 }
 
+/// What the download is doing, which decides what the bar counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    /// Reading a Drive folder's list.
+    #[default]
+    Listing,
+    /// Saving a Drive folder's files.
+    Files,
+    /// Receiving one ZIP or JAR.
+    Download,
+    /// Unpacking a ZIP.
+    Extract,
+}
+
 /// How far the current download has got, for the bar under the button.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Progress {
-    /// Files saved/extracted, and the number of entries (0 while a Drive folder is being listed).
+    pub stage: Stage,
+    /// Files saved or unpacked, and how many there are.
     pub done: usize,
     pub total: usize,
-    /// Bytes read from the current download.
+    /// Bytes received.
     pub bytes: u64,
-    /// Expected download length when the server supplies Content-Length; 0 during extraction.
+    /// The length the server gave (Content-Length); 0 when it gave none.
     pub total_bytes: u64,
     /// Once it has ended: where it was saved, or why it stopped.
     pub finished: Option<Result<String, String>>,
 }
 
 impl Progress {
-    /// From 0 to 1. ZIP and JAR downloads use real byte progress; folders and extraction use files.
+    /// From 0 to 1 for the current stage.
     pub fn fraction(&self) -> f32 {
         if matches!(&self.finished, Some(Ok(_))) {
             return 1.0;
         }
-        if self.total_bytes > 0 {
-            return (self.bytes as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32;
-        }
-        if self.total == 0 {
+        let (done, total) = match self.stage {
+            Stage::Download => (self.bytes, self.total_bytes),
+            _ => (self.done as u64, self.total as u64),
+        };
+        if total == 0 {
             return 0.0;
         }
-        (self.done as f32 / self.total as f32).clamp(0.0, 1.0)
+        (done as f64 / total as f64).min(1.0) as f32
     }
 }
 
-static PROGRESS: Mutex<Option<Progress>> = Mutex::new(None);
-static CHANGED: AtomicBool = AtomicBool::new(false);
-
-fn update(change: impl FnOnce(&mut Progress)) {
-    let mut progress = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
-    change(progress.get_or_insert_with(Progress::default));
-    CHANGED.store(true, Ordering::SeqCst);
+/// The progress and whether it moved since the window last asked.
+struct Tracker {
+    state: Mutex<Option<Progress>>,
+    changed: AtomicBool,
 }
+
+impl Tracker {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(None),
+            changed: AtomicBool::new(false),
+        }
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Progress)) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        change(state.get_or_insert_with(Progress::default));
+        self.changed.store(true, Ordering::SeqCst);
+    }
+
+    fn get(&self) -> Option<Progress> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+static TRACKER: Tracker = Tracker::new();
 
 /// The download under way or last ended, none before the first.
 pub fn progress() -> Option<Progress> {
-    PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    TRACKER.get()
 }
 
 /// Whether the progress moved since this was last asked, so the window can draw again.
 pub fn progress_changed() -> bool {
-    CHANGED.swap(false, Ordering::SeqCst)
+    TRACKER.changed.swap(false, Ordering::SeqCst)
 }
 
 /// Counts the bytes read through it into the progress.
-struct Counted<R>(R);
+struct Counted<'a, R>(R, &'a Tracker);
 
-impl<R: Read> Read for Counted<R> {
+impl<R: Read> Read for Counted<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let count = self.0.read(buffer)?;
         if count > 0 {
-            update(|p| p.bytes = p.bytes.saturating_add(count as u64));
+            self.1
+                .update(|p| p.bytes = p.bytes.saturating_add(count as u64));
         }
         Ok(count)
     }
@@ -442,279 +482,6 @@ struct Wanted {
 }
 
 /// Lists the Drive folder and its subfolders before downloading so the bar knows the file count.
-fn list_folder(
-    agent: &ureq::Agent,
-    id: &str,
-    dir: &Path,
-    depth: usize,
-    folders: &mut Vec<PathBuf>,
-    files: &mut Vec<Wanted>,
-) -> Result<(), String> {
-    if depth > MAX_FOLDER_DEPTH {
-        return Err("The folder is nested too deeply.".into());
-    }
-    let entries = retry(&RETRY_WAITS, || {
-        let html = agent
-            .get(&format!("https://drive.google.com/embeddedfolderview?id={id}"))
-            .call()
-            .map_err(|e| format!("Could not list the Drive folder: {e}"))?
-            .into_string()
-            .map_err(|e| format!("Could not read the Drive folder list: {e}"))?;
-        parse_listing(&html)
-    })?;
-    if depth == 0 && entries.is_empty() {
-        return Err("The Drive folder has no files to download.".into());
-    }
-    folders.push(dir.to_path_buf());
-    let mut used = HashSet::new();
-    for entry in entries {
-        let name = unused_name(safe_name(&entry.name), &mut used);
-        let path = dir.join(&name);
-        if entry.folder {
-            list_folder(agent, &entry.id, &path, depth + 1, folders, files)?;
-            continue;
-        }
-        if files.len() >= MAX_FOLDER_FILES {
-            return Err("The folder has too many files.".into());
-        }
-        files.push(Wanted { id: entry.id, path });
-        update(|_| {});
-    }
-    Ok(())
-}
-
-/// Runs `attempt`, and tries again after each listed wait when the request fails.
-fn retry<T>(waits: &[u64], mut attempt: impl FnMut() -> Result<T, String>) -> Result<T, String> {
-    for wait in waits {
-        if let Ok(value) = attempt() {
-            return Ok(value);
-        }
-        std::thread::sleep(Duration::from_secs(*wait));
-    }
-    attempt()
-}
-
-/// Downloads one file from a Drive folder to `path` and returns its size.
-fn download_file(agent: &ureq::Agent, id: &str, path: &Path, max: u64) -> Result<u64, String> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let url = format!("https://drive.google.com/uc?id={id}");
-    let response = agent
-        .get(&direct_url(&url))
-        .call()
-        .map_err(|e| format!("Could not download {name}: {e}"))?;
-    let lower = name.to_ascii_lowercase();
-    if response.content_type() == "text/html"
-        && !(lower.ends_with(".html") || lower.ends_with(".htm"))
-    {
-        return Err(format!("Google Drive did not give {name} (it may not be shared, or its download limit was reached)."));
-    }
-    save_file(Counted(response.into_reader()), path, max)
-}
-
-/// Downloads a Drive folder and its subfolders. A later attempt resumes complete files.
-fn download_folder(agent: &ureq::Agent, id: &str, dir: &Path) -> Result<(), String> {
-    let (mut folders, mut files) = (Vec::new(), Vec::new());
-    list_folder(agent, id, dir, 0, &mut folders, &mut files)?;
-    for folder in &folders {
-        fs::create_dir_all(folder)
-            .map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
-    }
-    let unfinished = dir.join(UNFINISHED);
-    let resuming = unfinished.exists();
-    fs::write(&unfinished, b"")
-        .map_err(|e| format!("Could not write in {}: {e}", dir.display()))?;
-    update(|p| {
-        p.total = files.len();
-        p.done = 0;
-        p.total_bytes = 0;
-    });
-
-    let mut left = MAX_FOLDER_BYTES;
-    for Wanted { id, path } in &files {
-        if !(resuming && path.is_file()) {
-            let max = left.min(MAX_FOLDER_FILE_BYTES);
-            let size = retry(&RETRY_WAITS, || download_file(agent, id, path, max))
-                .map_err(|e| format!("{e} Press Download again to carry on from here."))?;
-            left = left.saturating_sub(size);
-        }
-        update(|p| p.done += 1);
-    }
-    let _ = fs::remove_file(&unfinished);
-    Ok(())
-}
-
-/// Rejects ZIP paths that are unsafe or not portable to Windows     if !folder && !href.starts_with("https://drive.google.com/file/") {
-            continue;
-        }
-        let name = rest
-            .split_once("class=\"flip-entry-title\">")
-            .and_then(|(_, r)| r.split_once('<'))
-            .map(|(name, _)| unescape(name));
-        match name {
-            Some(name) if valid_id(id) => entries.push(Entry {
-                id: id.to_string(),
-                name,
-                folder,
-            }),
-            _ => return Err("Google Drive's folder list could not be read.".into()),
-        }
-    }
-    Ok(entries)
-}
-
-fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&")
-}
-
-/// A Drive name as a name that stays inside its folder and that every system accepts.
-fn safe_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    // Windows drops trailing dots and spaces, which also covers "." and "..".
-    let cleaned = cleaned.trim_end_matches(['.', ' ']);
-    let stem = cleaned
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.ends_with(|c: char| c.is_ascii_digit()));
-    if cleaned.is_empty() || device {
-        format!("_{cleaned}")
-    } else {
-        cleaned.to_string()
-    }
-}
-
-/// Drive allows two entries with one name; the later ones get a number, so none is overwritten.
-fn unused_name(name: String, used: &mut HashSet<String>) -> String {
-    let mut candidate = name.clone();
-    let mut number = 1;
-    while !used.insert(candidate.to_lowercase()) {
-        number += 1;
-        candidate = match name.rsplit_once('.') {
-            Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({number}).{ext}"),
-            _ => format!("{name} ({number})"),
-        };
-    }
-    candidate
-}
-
-/// Saves `reader` as `path` through a `.part` file, and returns its size; nothing is kept on failure.
-fn save_file(mut reader: impl Read, path: &Path, max: u64) -> Result<u64, String> {
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".part");
-    let partial = PathBuf::from(partial);
-    let result = (|| -> std::io::Result<u64> {
-        let mut file = File::create(&partial)?;
-        let total = std::io::copy(&mut (&mut reader).take(max.saturating_add(1)), &mut file)?;
-        file.flush()?;
-        Ok(total)
-    })()
-    .map_err(|e| format!("Could not save {}: {e}", path.display()))
-    .and_then(|total| {
-        if total > max {
-            return Err(format!("{} is over the size limit.", path.display()));
-        }
-        fs::rename(&partial, path)
-            .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
-        Ok(total)
-    });
-    if result.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    result
-}
-
-/// Whether `path` is an installed game's JAR, `versions/<version>/<version>.jar`: Mojang's file,
-/// which may not be passed on.
-fn is_game_jar(path: &Path) -> bool {
-    let mut parts = path
-        .iter()
-        .rev()
-        .map(|part| part.to_string_lossy().to_ascii_lowercase());
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(file), Some(version), Some(versions)) => {
-            versions == "versions" && file == format!("{version}.jar")
-        }
-        _ => false,
-    }
-}
-
-/// How far the download has got, for the bar under the button.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Progress {
-    /// Files saved, and how many there are (0 while the folder is still being listed).
-    pub done: usize,
-    pub total: usize,
-    /// Bytes saved so far.
-    pub bytes: u64,
-    /// Once it has ended: where it was saved, or why it stopped.
-    pub finished: Option<Result<String, String>>,
-}
-
-impl Progress {
-    /// From 0 to 1, by files: Drive's list gives no sizes.
-    pub fn fraction(&self) -> f32 {
-        match (&self.finished, self.total) {
-            (Some(Ok(_)), _) => 1.0,
-            (_, 0) => 0.0,
-            _ => (self.done as f32 / self.total as f32).min(1.0),
-        }
-    }
-}
-
-static PROGRESS: Mutex<Option<Progress>> = Mutex::new(None);
-static CHANGED: AtomicBool = AtomicBool::new(false);
-
-fn update(change: impl FnOnce(&mut Progress)) {
-    let mut progress = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
-    change(progress.get_or_insert_with(Progress::default));
-    CHANGED.store(true, Ordering::SeqCst);
-}
-
-/// The download under way or last ended, none before the first.
-pub fn progress() -> Option<Progress> {
-    PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-/// Whether the progress moved since this was last asked, so the window draws again.
-pub fn progress_changed() -> bool {
-    CHANGED.swap(false, Ordering::SeqCst)
-}
-
-/// Counts the bytes read through it into the progress.
-struct Counted<R>(R);
-
-impl<R: Read> Read for Counted<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let count = self.0.read(buffer)?;
-        update(|p| p.bytes += count as u64);
-        Ok(count)
-    }
-}
-
-/// One file of a Drive folder, and where it goes.
-struct Wanted {
-    id: String,
-    path: PathBuf,
-}
-
-/// Lists the Drive folder `id` and its subfolders, as they will be laid out in `dir`. The whole
-/// list is read before anything is downloaded, so the progress bar knows where the end is.
 fn list_folder(
     agent: &ureq::Agent,
     id: &str,
@@ -749,23 +516,15 @@ fn list_folder(
             list_folder(agent, &entry.id, &path, depth + 1, folders, files)?;
             continue;
         }
-        if is_game_jar(&path) {
-            return Err(
-                "This folder is an installed Minecraft, which can't be shared. Link the mod's folder instead."
-                    .into(),
-            );
-        }
         if files.len() >= MAX_FOLDER_FILES {
             return Err("The folder has too many files.".into());
         }
         files.push(Wanted { id: entry.id, path });
-        // Says the listing is still going.
-        update(|_| {});
     }
     Ok(())
 }
 
-/// Runs `attempt`, and again after each of `waits` seconds while it fails.
+/// Runs `attempt`, and tries again after each listed wait when the request fails.
 fn retry<T>(waits: &[u64], mut attempt: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     for wait in waits {
         if let Ok(value) = attempt() {
@@ -776,7 +535,7 @@ fn retry<T>(waits: &[u64], mut attempt: impl FnMut() -> Result<T, String>) -> Re
     attempt()
 }
 
-/// Downloads one file of a Drive folder to `path` and returns its size.
+/// Downloads one file from a Drive folder to `path` and returns its size.
 fn download_file(agent: &ureq::Agent, id: &str, path: &Path, max: u64) -> Result<u64, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let url = format!("https://drive.google.com/uc?id={id}");
@@ -793,12 +552,10 @@ fn download_file(agent: &ureq::Agent, id: &str, path: &Path, max: u64) -> Result
             "Google Drive did not give {name} (it may not be shared, or its download limit was reached)."
         ));
     }
-    save_file(Counted(response.into_reader()), path, max)
+    save_file(Counted(response.into_reader(), &TRACKER), path, max)
 }
 
-/// Downloads the Drive folder `id` and its subfolders into `dir`. A file that still fails after
-/// a few tries stops it, and downloading again carries on with the files that are missing. After
-/// a finished download, another one replaces the files and leaves any others alone.
+/// Downloads a Drive folder and its subfolders. A later attempt resumes complete files.
 fn download_folder(agent: &ureq::Agent, id: &str, dir: &Path) -> Result<(), String> {
     let (mut folders, mut files) = (Vec::new(), Vec::new());
     list_folder(agent, id, dir, 0, &mut folders, &mut files)?;
@@ -810,7 +567,11 @@ fn download_folder(agent: &ureq::Agent, id: &str, dir: &Path) -> Result<(), Stri
     let resuming = unfinished.exists();
     fs::write(&unfinished, b"")
         .map_err(|e| format!("Could not write in {}: {e}", dir.display()))?;
-    update(|p| p.total = files.len());
+    TRACKER.update(|p| {
+        p.stage = Stage::Files;
+        p.total = files.len();
+    });
+
     let mut left = MAX_FOLDER_BYTES;
     for Wanted { id, path } in &files {
         // A file is only given its name once it is whole (`save_file`).
@@ -818,25 +579,186 @@ fn download_folder(agent: &ureq::Agent, id: &str, dir: &Path) -> Result<(), Stri
             let max = left.min(MAX_FOLDER_FILE_BYTES);
             let size = retry(&RETRY_WAITS, || download_file(agent, id, path, max))
                 .map_err(|e| format!("{e} Press Download again to carry on from here."))?;
-            left -= size;
+            left = left.saturating_sub(size);
         }
-        update(|p| p.done += 1);
+        TRACKER.update(|p| p.done += 1);
     }
-    // Left behind, it only makes the next download skip the files already here.
     let _ = fs::remove_file(&unfinished);
     Ok(())
 }
 
+/// The parts of a ZIP entry's name, or an error for one that could land outside the folder or
+/// that some system cannot hold.
+fn entry_parts(name: &str) -> Result<Vec<&str>, String> {
+    let trimmed = name.strip_suffix('/').unwrap_or(name);
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    // `safe_name` changes empty names, "." and "..", separators, drive letters and device names.
+    if parts.iter().any(|part| safe_name(part) != *part) || parts.len() > 64 {
+        return Err(format!("The ZIP has an unsafe path: {name:?}"));
+    }
+    Ok(parts)
+}
+
+/// Unpacks `archive` into the empty folder `into`. A single top folder named like `wrapper`, as
+/// zipping a folder makes, is left out so the files are not one level deeper than asked.
+fn extract_zip(
+    archive: &Path,
+    into: &Path,
+    wrapper: &str,
+    tracker: &Tracker,
+) -> Result<(), String> {
+    let invalid = |e: zip::result::ZipError| format!("The download is not a readable ZIP: {e}");
+    let file = File::open(archive).map_err(|e| format!("Could not open the ZIP: {e}"))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(invalid)?;
+    if zip.len() == 0 {
+        return Err("The ZIP is empty.".into());
+    }
+    if zip.len() > MAX_FOLDER_FILES {
+        return Err("The ZIP has too many files.".into());
+    }
+
+    let mut names = Vec::with_capacity(zip.len());
+    for index in 0..zip.len() {
+        let entry = zip.by_index(index).map_err(invalid)?;
+        let name = std::str::from_utf8(entry.name_raw())
+            .map_err(|_| "The ZIP has a file name that is not UTF-8.".to_string())?;
+        // Unix mode 0o12xxxx is a symbolic link.
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            return Err(format!("The ZIP has a symbolic link: {name:?}"));
+        }
+        names.push(name.to_string());
+    }
+    let first = names[0].split('/').next().unwrap_or_default().to_string();
+    let wrapped = first.trim().eq_ignore_ascii_case(wrapper)
+        && names
+            .iter()
+            .all(|name| name.split_once('/').is_some_and(|(top, _)| top == first));
+    let skip = if wrapped { first.len() + 1 } else { 0 };
+
+    tracker.update(|p| {
+        p.stage = Stage::Extract;
+        p.done = 0;
+        p.total = names.len();
+    });
+    let mut left = MAX_FOLDER_BYTES;
+    for (index, name) in names.iter().enumerate() {
+        let name = &name[skip..];
+        if !name.is_empty() {
+            let mut path = into.to_path_buf();
+            path.extend(entry_parts(name)?);
+            let parent = if name.ends_with('/') {
+                path.as_path()
+            } else {
+                path.parent().unwrap_or(into)
+            };
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+            if !name.ends_with('/') {
+                if path.exists() {
+                    return Err(format!("The ZIP has the same file twice: {name:?}"));
+                }
+                let entry = zip.by_index(index).map_err(invalid)?;
+                left -= save_file(entry, &path, left.min(MAX_FOLDER_FILE_BYTES))?;
+            }
+        }
+        tracker.update(|p| p.done += 1);
+    }
+    Ok(())
+}
+
+/// The first of `name`, `name (2)`, `name (3)`… that nothing in `dir` has.
+fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let mut path = dir.join(name);
+    let mut number = 1;
+    // `symlink_metadata` also sees a link that leads nowhere.
+    while path.symlink_metadata().is_ok() {
+        number += 1;
+        path = dir.join(format!("{name} ({number})"));
+    }
+    path
+}
+
+/// Receives a ZIP, checks it, and unpacks it into a new folder of `dir`. `length` is the
+/// server's Content-Length. Neither the archive nor a partly unpacked folder is left behind.
+fn install_zip(
+    reader: impl Read,
+    length: Option<u64>,
+    dir: &Path,
+    folder_name: &str,
+    sha256: Option<&str>,
+    tracker: &Tracker,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    let id = std::process::id();
+    let archive = dir.join(format!(".{folder_name}-{id}.zip.part"));
+    let unpacked = dir.join(format!(".{folder_name}-{id}.unpacking"));
+    let _ = fs::remove_file(&archive);
+    let _ = fs::remove_dir_all(&unpacked);
+    tracker.update(|p| {
+        p.stage = Stage::Download;
+        p.total_bytes = length.unwrap_or(0);
+    });
+
+    let result = (|| -> Result<PathBuf, String> {
+        if length.is_some_and(|length| length > MAX_ZIP_BYTES) {
+            return Err("The ZIP is too large.".into());
+        }
+        let size = save_file(Counted(reader, tracker), &archive, MAX_ZIP_BYTES)?;
+        if let Some(length) = length.filter(|length| *length != size) {
+            return Err(format!(
+                "The download was cut off: {size} of {length} bytes arrived."
+            ));
+        }
+        if let Some(expected) = sha256 {
+            let mut file =
+                File::open(&archive).map_err(|e| format!("Could not read the ZIP: {e}"))?;
+            let mut hasher = Sha256::new();
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                let count = file
+                    .read(&mut buffer)
+                    .map_err(|e| format!("Could not read the ZIP: {e}"))?;
+                if count == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..count]);
+            }
+            let actual = format!("{:x}", hasher.finalize());
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(format!(
+                    "The download's SHA-256 does not match: expected {expected}, got {actual}"
+                ));
+            }
+        }
+        fs::create_dir(&unpacked)
+            .map_err(|e| format!("Could not create {}: {e}", unpacked.display()))?;
+        extract_zip(&archive, &unpacked, folder_name, tracker)?;
+        let destination = free_path(dir, folder_name);
+        fs::rename(&unpacked, &destination)
+            .map_err(|e| format!("Could not save {}: {e}", destination.display()))?;
+        Ok(destination)
+    })();
+
+    let _ = fs::remove_file(&archive);
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&unpacked);
+    }
+    result
+}
+
 /// Downloads the configured file or folder into the Downloads folder and returns where it is.
 pub fn download(config: &Config) -> Result<PathBuf, String> {
-    // A folder takes a while, and two downloads at once would write the same files.
+    // Two downloads at once would write the same files.
     static BUSY: AtomicBool = AtomicBool::new(false);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("The download is already running.".into());
     }
-    update(|p| *p = Progress::default());
+    TRACKER.update(|p| *p = Progress::default());
     let result = download_now(config);
-    update(|p| {
+    TRACKER.update(|p| {
         p.finished = Some(match &result {
             Ok(path) => Ok(path.display().to_string()),
             Err(error) => Err(error.clone()),
@@ -852,22 +774,38 @@ fn download_now(config: &Config) -> Result<PathBuf, String> {
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(60))
         .build();
+    let kind = source_kind(&config.url);
     if let Some(id) = folder_id(&config.url) {
         let destination = dir.join(&config.file_name);
         download_folder(&agent, id, &destination)?;
         return Ok(destination);
     }
+    TRACKER.update(|p| p.stage = Stage::Download);
     let response = agent
         .get(&direct_url(&config.url))
         .call()
         .map_err(|e| format!("Could not download {}: {e}", config.file_name))?;
-    update(|p| p.total = 1);
+    let length = response
+        .header("Content-Length")
+        .and_then(|value| value.parse::<u64>().ok());
+    let sha256 = Some(config.sha256.as_str()).filter(|h| !h.is_empty());
+    if kind == SourceKind::Zip {
+        return install_zip(
+            response.into_reader(),
+            length,
+            &dir,
+            &config.file_name,
+            sha256,
+            &TRACKER,
+        );
+    }
+    TRACKER.update(|p| p.total_bytes = length.unwrap_or(0));
     save_verified(
-        Counted(response.into_reader()),
+        Counted(response.into_reader(), &TRACKER),
         &dir,
         &config.file_name,
-        Some(config.sha256.as_str()).filter(|h| !h.is_empty()),
-        MAX_BYTES,
+        sha256,
+        MAX_JAR_BYTES,
     )
 }
 
@@ -962,16 +900,7 @@ mod tests {
         let built_in = default_config();
         assert_eq!(built_in.file_name, "Helium client");
         assert!(built_in.sha256.is_empty());
-        assert_eq!(
-            folder_id(&built_in.url),
-            Some("1Lw96EpZ-UWf5uLPC1DPUZOt51lWBa0hN")
-        );
-    }
-
-    #[test]
-    fn an_installed_games_jar_is_recognised() {
-        assert!(is_game_jar(Path::new("x/versions/26.4/26.4.jar")));
-        assert!(!is_game_jar(Path::new("x/mods/helium.jar")));
+        assert_eq!(source_kind(&built_in.url), SourceKind::Zip);
     }
 
     #[test]
@@ -1010,6 +939,107 @@ mod tests {
         let mut used = HashSet::new();
         assert_eq!(unused_name("a.jar".into(), &mut used), "a.jar");
         assert_eq!(unused_name("A.jar".into(), &mut used), "A (2).jar");
+    }
+
+    fn zipped(names: &[&str]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for name in names {
+            let options = zip::write::SimpleFileOptions::default();
+            if name.ends_with('/') {
+                zip.add_directory(*name, options).unwrap();
+            } else {
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(name.as_bytes()).unwrap();
+            }
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn install(bytes: &[u8], dir: &Path, sha256: Option<&str>) -> Result<PathBuf, String> {
+        let length = Some(bytes.len() as u64);
+        install_zip(bytes, length, dir, "Helium client", sha256, &Tracker::new())
+    }
+
+    #[test]
+    fn a_zip_is_unpacked_into_a_new_folder_each_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        // The wrapping folder, as Google Drive names it with a space, is left out.
+        let bytes = zipped(&[
+            "Helium client /config/a.txt",
+            "Helium client /config/deep/b.txt",
+            "Helium client /empty/",
+        ]);
+        for name in ["Helium client", "Helium client (2)", "Helium client (3)"] {
+            let saved = install(&bytes, dir, Some(&sha(&bytes))).unwrap();
+            assert_eq!(saved, dir.join(name));
+            assert!(saved.join("config/a.txt").is_file());
+            assert!(saved.join("config/deep/b.txt").is_file());
+            assert!(saved.join("empty").is_dir());
+        }
+        // Only the three folders: no archive and no temporary folder.
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
+        // Another top folder is part of the files and stays.
+        let other = install(&zipped(&["mods/a.txt"]), dir, None).unwrap();
+        assert!(other.join("mods/a.txt").is_file());
+    }
+
+    #[test]
+    fn a_bad_zip_leaves_nothing_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("downloads");
+        let good = zipped(&["a.txt"]);
+        let error = install(&good, &dir, Some(&"0".repeat(64))).unwrap_err();
+        assert!(error.contains("SHA-256"), "{error}");
+        let error = install(b"<html>Not found</html>", &dir, None).unwrap_err();
+        assert!(error.contains("readable ZIP"), "{error}");
+        let error = install_zip(&good[..], Some(1 << 20), &dir, "x", None, &Tracker::new());
+        assert!(error.unwrap_err().contains("cut off"));
+        for path in [
+            "../x.txt",
+            "a/../../x.txt",
+            "/x.txt",
+            "C:/x.txt",
+            "a\\..\\x.txt",
+        ] {
+            let bytes = zipped(&["ok.txt", path]);
+            let error = install(&bytes, &dir, None).unwrap_err();
+            assert!(error.contains("unsafe"), "{path} -> {error}");
+        }
+        let mut link = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        link.add_symlink("link", "/etc", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        let link = link.finish().unwrap().into_inner();
+        let error = install(&link, &dir, None).unwrap_err();
+        assert!(error.contains("symbolic link"), "{error}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        assert!(!tmp.path().join("x.txt").exists());
+    }
+
+    #[test]
+    fn progress_counts_bytes_while_receiving_and_files_while_unpacking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tracker = Tracker::new();
+        let bytes = zipped(&["a.txt", "b.txt"]);
+        let length = bytes.len() as u64;
+        install_zip(&bytes[..], Some(length), tmp.path(), "f", None, &tracker).unwrap();
+        let end = tracker.get().unwrap();
+        assert_eq!((end.bytes, end.total_bytes), (length, length));
+        assert_eq!((end.stage, end.done, end.total), (Stage::Extract, 2, 2));
+        assert!(tracker.changed.load(Ordering::SeqCst));
+
+        let half = Progress {
+            stage: Stage::Download,
+            bytes: 5,
+            total_bytes: 10,
+            ..Progress::default()
+        };
+        assert_eq!(half.fraction(), 0.5);
+        let unknown = Progress {
+            total_bytes: 0,
+            ..half
+        };
+        assert_eq!(unknown.fraction(), 0.0);
     }
 
     #[test]
@@ -1087,12 +1117,10 @@ mod tests {
         assert_eq!(config, default_config());
         let hash = "0123456789abcdef".repeat(4);
         let filled = example.replace(r#""sha256": """#, &format!(r#""sha256": "{hash}""#));
-        // The built-in link is a folder, which has no single hash.
-        assert!(parse(&filled).unwrap_err().contains("folder"));
-        let file = filled
-            .replace(&config.url, "https://example.com/a.jar")
-            .replace(&config.file_name, "a.jar");
-        assert_eq!(parse(&file).unwrap().sha256, hash);
+        assert_eq!(parse(&filled).unwrap().sha256, hash);
+        // A Drive folder has no single hash.
+        let folder = filled.replace(&config.url, "https://drive.google.com/drive/folders/1AbC");
+        assert!(parse(&folder).unwrap_err().contains("folder"));
     }
 
     #[test]
