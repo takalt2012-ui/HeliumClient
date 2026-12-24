@@ -1,38 +1,40 @@
 //! The Companion Mod download on the owner page, next to "Proceed with download".
 //!
-//! The button, its description, the file name and the link are built in (`default_config`), and
-//! `companion-mod.json` in the launcher's data folder (`HELIUM_COMPANION_MOD_CONFIG` names another
-//! file) replaces them, so they can be changed without a new launcher. With a `sha256` in it, a
-//! file whose hash is not that one is never kept; without one the file is kept as it comes (a JAR
-//! still has to be a JAR), and the launcher says it was not checked.
+//! `companion-mod.json` in the launcher's data folder (`HELIUM_COMPANION_MOD_CONFIG` can point
+//! elsewhere) controls the button text, description, output name, URL and optional SHA-256.
 //!
-//! A Google Drive folder link downloads the whole folder, subfolders included, into
-//! `Downloads/<file_name>` (see [`download_folder`]).
+//! Supported sources:
+//! - A public Google Drive folder: download all files and subfolders into Downloads/<file_name>.
+//! - A direct .zip URL: download, verify and extract into a new Downloads/<file_name> folder.
+//! - A .jar file URL: download and save one JAR in Downloads/<file_name>.
 //!
-//! `companion-mod.example.json` beside the launcher's sources is a ready example, and
-//! `docs/companion-mod.md` says where the file goes and how to get the SHA-256.
+//! ZIP downloads use a temporary archive file and a temporary extraction directory. The ZIP is
+//! removed automatically after extraction, failed extractions are cleaned up, unsafe ZIP paths
+//! and symbolic links are rejected, and existing output folders are never overwritten.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// The configuration's file name, in the launcher's data folder.
 pub const CONFIG_FILE: &str = "companion-mod.json";
-/// The most a download may be, so a wrong link cannot fill the disk.
-const MAX_BYTES: u64 = 256 * 1024 * 1024;
-/// The same limits for a folder: each file, all of them together, how many, and how deep.
+/// Maximum size of a single standalone JAR.
+const MAX_JAR_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum size of a downloaded ZIP archive.
+const MAX_ZIP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Limits for the contents of a Drive folder or ZIP archive.
 const MAX_FOLDER_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_FOLDER_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 const MAX_FOLDER_FILES: usize = 20_000;
 const MAX_FOLDER_DEPTH: usize = 16;
 /// Seconds to wait before each further try of a request Drive did not answer properly.
 const RETRY_WAITS: [u64; 3] = [5, 20, 60];
-/// Kept in the folder while a download is unfinished, so the next one carries on from it.
+/// Kept in a Drive folder while a download is unfinished, so the next one can resume it.
 const UNFINISHED: &str = ".helium-download-incomplete";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -41,21 +43,49 @@ pub struct Config {
     pub button: String,
     #[serde(default)]
     pub description: String,
+    /// For JARs this is the full filename; for ZIPs and Drive folders it is the output folder.
     pub file_name: String,
     pub url: String,
-    /// The file's SHA-256, or empty for none (the download is then not checked against a hash).
+    /// SHA-256 of a single JAR or ZIP archive; leave empty to skip checksum verification.
     #[serde(default)]
     pub sha256: String,
 }
 
-/// What the button does without a `companion-mod.json`.
+/// What the button does when there is no `companion-mod.json`.
 pub fn default_config() -> Config {
     Config {
         button: "Download".into(),
-        description: String::new(),
+        description: "Downloads and extracts the Helium client files.".into(),
         file_name: "Helium client".into(),
-        url: "https://drive.google.com/drive/folders/1Lw96EpZ-UWf5uLPC1DPUZOt51lWBa0hN".into(),
-        sha256: String::new(),
+        url: "https://github.com/takalt2012-ui/HeliumClient/releases/download/files-v1/Helium.client.-20261224T042420Z-1-001.zip".into(),
+        sha256: "0788b96e310673ff73e99d446912edece47ab1a9be95c898ed9325f3aa4c85d9".into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SourceKind {
+    DriveFolder,
+    Zip,
+    Jar,
+}
+
+fn is_zip_url(url: &str) -> bool {
+    url.split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase()
+        .ends_with(".zip")
+}
+
+fn source_kind(url: &str, file_name: &str) -> SourceKind {
+    if folder_id(url).is_some() {
+        SourceKind::DriveFolder
+    } else if is_zip_url(url) {
+        SourceKind::Zip
+    } else if file_name.to_ascii_lowercase().ends_with(".jar") {
+        SourceKind::Jar
+    } else {
+        SourceKind::Jar
     }
 }
 
@@ -67,53 +97,60 @@ pub fn parse(json: &str) -> Result<Config, String> {
     config.description = config.description.trim().to_string();
     config.url = config.url.trim().to_string();
     config.sha256 = config.sha256.trim().to_ascii_lowercase();
+
     if config.button.is_empty() {
         return Err("\"button\" is empty".into());
     }
+    if !config.url.starts_with("https://") || config.url.contains(char::is_whitespace) {
+        return Err("\"url\" must be an https:// link".into());
+    }
+
     let name = &config.file_name;
-    let plain = !name.is_empty()
+    let plain_file_name = !name.is_empty()
         && name.len() <= 100
         && !name.starts_with('.')
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    let folder = folder_id(&config.url).is_some();
-    // A folder's name may also have spaces inside it.
-    let folder_name = name.len() <= 100
+    let plain_folder_name = !name.is_empty()
+        && name.len() <= 100
         && !name.starts_with('.')
-        && name.trim_end_matches(['.', ' ']) == name
         && name.trim_start() == name
-        && !name.is_empty()
+        && name.trim_end_matches(['.', ' ']) == name
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '));
-    if folder && !folder_name {
-        return Err(
-            "\"file_name\" must be a plain folder name (letters, digits, spaces, . _ -)".into(),
-        );
+
+    match source_kind(&config.url, name) {
+        SourceKind::DriveFolder => {
+            if !plain_folder_name {
+                return Err("\"file_name\" must be a plain folder name (letters, digits, spaces, . _ -)".into());
+            }
+            if !config.sha256.is_empty() {
+                return Err("\"sha256\" must be empty for a Google Drive folder link".into());
+            }
+        }
+        SourceKind::Zip => {
+            if !plain_folder_name {
+                return Err("For a ZIP URL, \"file_name\" must be a plain output folder name (letters, digits, spaces, . _ -)".into());
+            }
+        }
+        SourceKind::Jar => {
+            if !plain_file_name || !name.to_ascii_lowercase().ends_with(".jar") {
+                return Err("For a JAR URL, \"file_name\" must be a plain name ending in .jar (letters, digits, . _ -)".into());
+            }
+        }
     }
-    if folder && !config.sha256.is_empty() {
-        return Err("\"sha256\" must be empty for a folder link".into());
-    }
-    if !folder && (!plain || !name.to_ascii_lowercase().ends_with(".jar")) {
-        return Err(
-            "\"file_name\" must be a plain name ending in .jar (letters, digits, . _ -)".into(),
-        );
-    }
-    if !config.url.starts_with("https://") || config.url.contains(char::is_whitespace) {
-        return Err("\"url\" must be an https:// link".into());
-    }
+
     if !config.sha256.is_empty()
         && (config.sha256.len() != 64 || !config.sha256.bytes().all(|b| b.is_ascii_hexdigit()))
     {
-        return Err("\"sha256\" must be the file's 64-digit SHA-256 (or left empty)".into());
+        return Err("\"sha256\" must be a 64-digit SHA-256 value (or left empty)".into());
     }
     Ok(config)
 }
 
-/// The link to fetch for a configured one. A Google Drive share link (`/file/d/ID/view`,
-/// `open?id=ID`, `uc?id=ID`) is a web page; the file is at the download address. Any other link
-/// is used as written.
+/// Converts Google Drive file-share links into direct-download links. Other URLs are unchanged.
 pub fn direct_url(url: &str) -> String {
     match drive_id(url) {
         Some(id) => format!(
@@ -138,8 +175,8 @@ fn drive_id(url: &str) -> Option<&str> {
     valid.then_some(id)
 }
 
-/// Saves `reader` as `dir/file_name` when it is a JAR of at most `max` bytes and, with a `sha256`,
-/// has that SHA-256. The bytes go to a `.part` file first, and nothing is kept on any failure.
+/// Saves a standalone JAR to `dir/file_name`, checking the ZIP/JAR signature and optional hash.
+/// A temporary file is used so a failed download never replaces an older file.
 pub fn save_verified(
     mut reader: impl Read,
     dir: &Path,
@@ -151,6 +188,7 @@ pub fn save_verified(
     let destination = dir.join(file_name);
     let partial = dir.join(format!("{file_name}.part"));
     let _ = fs::remove_file(&partial);
+
     let result = (|| -> Result<(), String> {
         let mut file = File::create(&partial)
             .map_err(|e| format!("Could not create the temporary file: {e}"))?;
@@ -165,17 +203,11 @@ pub fn save_verified(
                 break;
             }
             if total == 0 && !buffer[..count].starts_with(b"PK\x03\x04") {
-                return Err(
-                    "The link did not give a JAR file (a web page, most likely: check that the file is shared with anyone who has the link)."
-                        .into(),
-                );
+                return Err("The link did not give a JAR file (it may be a web page; check that the file is shared for anyone with the link).".into());
             }
             total += count as u64;
             if total > max {
-                return Err(format!(
-                    "The download is larger than {} MB.",
-                    max / 1_000_000
-                ));
+                return Err(format!("The JAR is larger than {} MB.", max / 1_000_000));
             }
             hasher.update(&buffer[..count]);
             file.write_all(&buffer[..count])
@@ -189,25 +221,26 @@ pub fn save_verified(
         let actual = format!("{:x}", hasher.finalize());
         if let Some(expected) = sha256.filter(|h| !actual.eq_ignore_ascii_case(h)) {
             return Err(format!(
-                "The download's checksum does not match: expected {expected}, got {actual}"
+                "The download's SHA-256 does not match: expected {expected}, got {actual}"
             ));
         }
         if destination.exists() {
             fs::remove_file(&destination)
-                .map_err(|e| format!("Could not replace the existing file: {e}"))?;
+                .map_err(|e| format!("Could not replace the existing JAR: {e}"))?;
         }
-        fs::rename(&partial, &destination).map_err(|e| format!("Could not save the file: {e}"))
+        fs::rename(&partial, &destination)
+            .map_err(|e| format!("Could not save the JAR: {e}"))
     })();
+
     if result.is_err() {
         let _ = fs::remove_file(&partial);
     }
     result.map(|()| destination)
 }
 
-/// The folder's ID, when the link is a Google Drive folder.
+/// The ID of a Google Drive folder link, if `url` is one.
 fn folder_id(url: &str) -> Option<&str> {
     let rest = url.strip_prefix("https://drive.google.com/drive/")?;
-    // `drive/folders/ID`, or `drive/u/0/folders/ID` as a signed-in browser shows it.
     let (_, path) = rest.split_once("folders/")?;
     let id = path.split(['/', '?', '#']).next()?;
     valid_id(id).then_some(id)
@@ -220,7 +253,7 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// One file or subfolder of a Drive folder.
+/// One file or subfolder of a Google Drive folder.
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
     id: String,
@@ -228,14 +261,10 @@ struct Entry {
     folder: bool,
 }
 
-/// Reads the entries of a public folder from Drive's embeddable list page, which needs no API key.
-/// Google Docs, Sheets and shortcuts have no file to download and are left out.
+/// Reads the entries of a public folder from Drive's embeddable list page.
 fn parse_listing(html: &str) -> Result<Vec<Entry>, String> {
     if !html.contains("flip-entries") {
-        return Err(
-            "Google Drive did not list the folder (check that it is shared with anyone who has the link)."
-                .into(),
-        );
+        return Err("Google Drive did not list the folder (check that it is shared with anyone who has the link).".into());
     }
     let mut entries = Vec::new();
     for chunk in html.split("id=\"entry-").skip(1) {
@@ -250,6 +279,271 @@ fn parse_listing(html: &str) -> Result<Vec<Entry>, String> {
         };
         let folder = folder_id(href).is_some();
         if !folder && !href.starts_with("https://drive.google.com/file/") {
+            continue;
+        }
+        let name = rest
+            .split_once("class=\"flip-entry-title\">")
+            .and_then(|(_, r)| r.split_once('<'))
+            .map(|(name, _)| unescape(name));
+        match name {
+            Some(name) if valid_id(id) => entries.push(Entry {
+                id: id.to_string(),
+                name,
+                folder,
+            }),
+            _ => return Err("Google Drive's folder list could not be read.".into()),
+        }
+    }
+    Ok(entries)
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+/// A Drive name made safe for use as one filesystem component.
+fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim_end_matches(['.', ' ']);
+    let stem = cleaned
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()));
+    if cleaned.is_empty() || device {
+        format!("_{cleaned}")
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// Drive permits duplicate names. Add a number rather than overwriting an earlier entry.
+fn unused_name(name: String, used: &mut HashSet<String>) -> String {
+    let mut candidate = name.clone();
+    let mut number = 1;
+    while !used.insert(candidate.to_lowercase()) {
+        number += 1;
+        candidate = match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({number}).{ext}"),
+            _ => format!("{name} ({number})"),
+        };
+    }
+    candidate
+}
+
+/// Saves one Drive file through a `.part` file and returns its size.
+fn save_file(mut reader: impl Read, path: &Path, max: u64) -> Result<u64, String> {
+    let mut partial_name = path.as_os_str().to_owned();
+    partial_name.push(".part");
+    let partial = PathBuf::from(partial_name);
+    let result = (|| -> std::io::Result<u64> {
+        let mut file = File::create(&partial)?;
+        let total = std::io::copy(&mut (&mut reader).take(max.saturating_add(1)), &mut file)?;
+        file.flush()?;
+        Ok(total)
+    })()
+    .map_err(|e| format!("Could not save {}: {e}", path.display()))
+    .and_then(|total| {
+        if total > max {
+            return Err(format!("{} is over the size limit.", path.display()));
+        }
+        fs::rename(&partial, path)
+            .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+        Ok(total)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
+/// How far the current download has got, for the bar under the button.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Progress {
+    /// Files saved/extracted, and the number of entries (0 while a Drive folder is being listed).
+    pub done: usize,
+    pub total: usize,
+    /// Bytes read from the current download.
+    pub bytes: u64,
+    /// Expected download length when the server supplies Content-Length; 0 during extraction.
+    pub total_bytes: u64,
+    /// Once it has ended: where it was saved, or why it stopped.
+    pub finished: Option<Result<String, String>>,
+}
+
+impl Progress {
+    /// From 0 to 1. ZIP and JAR downloads use real byte progress; folders and extraction use files.
+    pub fn fraction(&self) -> f32 {
+        if matches!(&self.finished, Some(Ok(_))) {
+            return 1.0;
+        }
+        if self.total_bytes > 0 {
+            return (self.bytes as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32;
+        }
+        if self.total == 0 {
+            return 0.0;
+        }
+        (self.done as f32 / self.total as f32).clamp(0.0, 1.0)
+    }
+}
+
+static PROGRESS: Mutex<Option<Progress>> = Mutex::new(None);
+static CHANGED: AtomicBool = AtomicBool::new(false);
+
+fn update(change: impl FnOnce(&mut Progress)) {
+    let mut progress = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    change(progress.get_or_insert_with(Progress::default));
+    CHANGED.store(true, Ordering::SeqCst);
+}
+
+/// The download under way or last ended, none before the first.
+pub fn progress() -> Option<Progress> {
+    PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether the progress moved since this was last asked, so the window can draw again.
+pub fn progress_changed() -> bool {
+    CHANGED.swap(false, Ordering::SeqCst)
+}
+
+/// Counts the bytes read through it into the progress.
+struct Counted<R>(R);
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.0.read(buffer)?;
+        if count > 0 {
+            update(|p| p.bytes = p.bytes.saturating_add(count as u64));
+        }
+        Ok(count)
+    }
+}
+
+/// One file of a Drive folder and where it should be saved.
+struct Wanted {
+    id: String,
+    path: PathBuf,
+}
+
+/// Lists the Drive folder and its subfolders before downloading so the bar knows the file count.
+fn list_folder(
+    agent: &ureq::Agent,
+    id: &str,
+    dir: &Path,
+    depth: usize,
+    folders: &mut Vec<PathBuf>,
+    files: &mut Vec<Wanted>,
+) -> Result<(), String> {
+    if depth > MAX_FOLDER_DEPTH {
+        return Err("The folder is nested too deeply.".into());
+    }
+    let entries = retry(&RETRY_WAITS, || {
+        let html = agent
+            .get(&format!("https://drive.google.com/embeddedfolderview?id={id}"))
+            .call()
+            .map_err(|e| format!("Could not list the Drive folder: {e}"))?
+            .into_string()
+            .map_err(|e| format!("Could not read the Drive folder list: {e}"))?;
+        parse_listing(&html)
+    })?;
+    if depth == 0 && entries.is_empty() {
+        return Err("The Drive folder has no files to download.".into());
+    }
+    folders.push(dir.to_path_buf());
+    let mut used = HashSet::new();
+    for entry in entries {
+        let name = unused_name(safe_name(&entry.name), &mut used);
+        let path = dir.join(&name);
+        if entry.folder {
+            list_folder(agent, &entry.id, &path, depth + 1, folders, files)?;
+            continue;
+        }
+        if files.len() >= MAX_FOLDER_FILES {
+            return Err("The folder has too many files.".into());
+        }
+        files.push(Wanted { id: entry.id, path });
+        update(|_| {});
+    }
+    Ok(())
+}
+
+/// Runs `attempt`, and tries again after each listed wait when the request fails.
+fn retry<T>(waits: &[u64], mut attempt: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    for wait in waits {
+        if let Ok(value) = attempt() {
+            return Ok(value);
+        }
+        std::thread::sleep(Duration::from_secs(*wait));
+    }
+    attempt()
+}
+
+/// Downloads one file from a Drive folder to `path` and returns its size.
+fn download_file(agent: &ureq::Agent, id: &str, path: &Path, max: u64) -> Result<u64, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let url = format!("https://drive.google.com/uc?id={id}");
+    let response = agent
+        .get(&direct_url(&url))
+        .call()
+        .map_err(|e| format!("Could not download {name}: {e}"))?;
+    let lower = name.to_ascii_lowercase();
+    if response.content_type() == "text/html"
+        && !(lower.ends_with(".html") || lower.ends_with(".htm"))
+    {
+        return Err(format!("Google Drive did not give {name} (it may not be shared, or its download limit was reached)."));
+    }
+    save_file(Counted(response.into_reader()), path, max)
+}
+
+/// Downloads a Drive folder and its subfolders. A later attempt resumes complete files.
+fn download_folder(agent: &ureq::Agent, id: &str, dir: &Path) -> Result<(), String> {
+    let (mut folders, mut files) = (Vec::new(), Vec::new());
+    list_folder(agent, id, dir, 0, &mut folders, &mut files)?;
+    for folder in &folders {
+        fs::create_dir_all(folder)
+            .map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
+    }
+    let unfinished = dir.join(UNFINISHED);
+    let resuming = unfinished.exists();
+    fs::write(&unfinished, b"")
+        .map_err(|e| format!("Could not write in {}: {e}", dir.display()))?;
+    update(|p| {
+        p.total = files.len();
+        p.done = 0;
+        p.total_bytes = 0;
+    });
+
+    let mut left = MAX_FOLDER_BYTES;
+    for Wanted { id, path } in &files {
+        if !(resuming && path.is_file()) {
+            let max = left.min(MAX_FOLDER_FILE_BYTES);
+            let size = retry(&RETRY_WAITS, || download_file(agent, id, path, max))
+                .map_err(|e| format!("{e} Press Download again to carry on from here."))?;
+            left = left.saturating_sub(size);
+        }
+        update(|p| p.done += 1);
+    }
+    let _ = fs::remove_file(&unfinished);
+    Ok(())
+}
+
+/// Rejects ZIP paths that are unsafe or not portable to Windows     if !folder && !href.starts_with("https://drive.google.com/file/") {
             continue;
         }
         let name = rest
