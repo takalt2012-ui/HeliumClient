@@ -248,7 +248,7 @@ fn quat_to_euler(q: glam::Quat, base_yaw1: f32, base_yaw2: f32) -> (f32, f32, f3
     let pitch = -forward.y.asin().to_degrees();
 
     // Yaw from horizontal forward vector
-    let raw_yaw = (-forward.x).atan2(-forward.z).to_degrees();
+    let raw_yaw = forward.x.atan2(-forward.z).to_degrees();
 
     // Preserve yaw wrapping continuous with inputs
     let avg_yaw = (base_yaw1 + base_yaw2) * 0.5;
@@ -312,6 +312,9 @@ mod tests {
         assert!(mid.position.x > 0.0 && mid.position.x < 10.0);
         assert!(mid.position.y >= 64.0);
         assert!((mid.fov - 75.0).abs() < 1.0);
+        // Halfway through a turn from 0 to 90 the camera looks the same way round, not mirrored.
+        assert!(mid.yaw > 0.0 && mid.yaw < 90.0);
+        assert!((p1.yaw - 90.0).abs() < 0.1);
 
         // Sample path generates points
         let samples = track.sample_path(100);
