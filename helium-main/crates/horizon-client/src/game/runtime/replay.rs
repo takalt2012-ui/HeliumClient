@@ -66,6 +66,9 @@ pub(super) struct Replay {
     /// A seek was applied: the next frame reports its position (`replay_advanced`) and holds the
     /// clock there, so the frame drawn shows exactly where the seek went.
     pub(super) seek_report: bool,
+    /// Packets of a timeline seek still to apply, a few each frame so the window stays live.
+    /// The replay's clock waits at the seek's target until they are through.
+    pending: std::collections::VecDeque<horizon_client::studio::mcpr::TimestampedPacket>,
     /// The folder mods open recordings from by id; the game folder's `recordings/` when none.
     pub(super) recordings_dir: Option<PathBuf>,
     /// The recording a mod's `recording_stop` ended, while its archive is being written.
@@ -434,6 +437,16 @@ impl Game<'_> {
     /// pre-replay world must remain intact. A failed rebuild, or a failed forward read of an
     /// in-world replay, ends the replay (`fail_studio_replay`) and its error is returned.
     pub(super) fn seek_studio_replay(&mut self, target_ms: u32) -> std::io::Result<()> {
+        self.seek_studio_replay_with(target_ms, false)
+    }
+
+    /// [`Self::seek_studio_replay`] for the timeline: the packets are applied over the next
+    /// frames, so a long seek does not freeze the window. The world fills in as it goes.
+    pub(super) fn seek_studio_replay_spread(&mut self, target_ms: u32) -> std::io::Result<()> {
+        self.seek_studio_replay_with(target_ms, true)
+    }
+
+    fn seek_studio_replay_with(&mut self, target_ms: u32, spread: bool) -> std::io::Result<()> {
         let current_ms = self
             .replay
             .driver
@@ -455,6 +468,8 @@ impl Game<'_> {
             match forward {
                 Some(packets) => packets,
                 None => {
+                    // What an earlier seek had left to apply belongs to the world being replaced.
+                    self.replay.pending.clear();
                     let rebuilt = driver.seek_and_collect(target_ms).and_then(|packets| {
                         self.init_remote_for_replay()
                             .map(|()| packets)
@@ -489,14 +504,45 @@ impl Game<'_> {
             }
         };
 
-        self.dispatch_studio_replay_packets(packets);
-        if !self.replay.playing() {
+        if spread {
+            self.replay.pending.extend(packets);
             return Ok(());
+        }
+        // A seek that has to be complete on return first finishes what was left of another.
+        let left: Vec<_> = self.replay.pending.drain(..).collect();
+        self.dispatch_studio_replay_packets(left);
+        self.dispatch_studio_replay_packets(packets);
+        self.finish_studio_seek();
+        Ok(())
+    }
+
+    /// The seek's packets are all applied: play on from its target.
+    fn finish_studio_seek(&mut self) {
+        if !self.replay.playing() {
+            return;
         }
         self.reset_studio_playback_ticks();
         self.replay.last_tick = Some(std::time::Instant::now());
         self.replay.seek_report = true;
-        Ok(())
+    }
+
+    /// One frame's share of a spread seek.
+    fn continue_studio_seek(&mut self) {
+        let started = std::time::Instant::now();
+        let generation = self.replay.generation;
+        while let Some(packet) = self.replay.pending.pop_front() {
+            self.dispatch_studio_replay_packets(vec![packet]);
+            // The recording's own packets can end the replay.
+            if !self.replay.playing() || self.replay.generation != generation {
+                return;
+            }
+            if started.elapsed() >= Duration::from_millis(8) {
+                break;
+            }
+        }
+        if self.replay.pending.is_empty() {
+            self.finish_studio_seek();
+        }
     }
 
     /// A read that failed part-way left the reader, the clock and the world out of step, and
@@ -589,6 +635,10 @@ impl Game<'_> {
         if let Some(error) = self.replay.recording_error(status.as_ref()) {
             log::warn!("Studio recording stopped: {error}");
             self.system_message(Text::tr("horizon.studio.record.error", &[&error]));
+        }
+        if self.replay.playing() && !self.replay.pending.is_empty() {
+            self.continue_studio_seek();
+            return Ok(());
         }
         let Some(driver) = self.replay.driver.as_mut() else {
             self.replay.last_tick = None;
@@ -1043,6 +1093,7 @@ impl Game<'_> {
         self.studio_replay_opened(&mut driver);
         self.replay.recording = recording.clone();
         self.replay.generation += 1;
+        self.replay.pending.clear();
         self.replay.reported_ms = None;
         self.replay.seek_report = false;
         // The wheel's part step belongs to the session the replay leaves.
@@ -1126,6 +1177,7 @@ impl Game<'_> {
         // packets end while it opens fails the open instead).
         let heard = self.replay.reported_ms.is_some();
         self.replay.standalone = false;
+        self.replay.pending.clear();
         if let Some(camera_type) = self.replay.previous_camera_type.take() {
             self.camera_type = camera_type;
         }

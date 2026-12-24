@@ -225,7 +225,7 @@ impl CameraTrack {
     }
 }
 
-/// Standard centripetal Catmull-Rom spline formula for DVec3.
+/// Standard uniform Catmull-Rom spline formula for DVec3.
 fn catmull_rom_dvec3(
     p0: glam::DVec3,
     p1: glam::DVec3,

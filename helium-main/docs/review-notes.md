@@ -5,8 +5,9 @@ write the findings here, stop. Nothing here has been compiled or run unless it s
 
 ## Open
 
-- Rewinding a replay rebuilds it from the start and freezes (`game/runtime/replay.rs`,
-  `seek_studio_replay`). Likely fix: snapshots during playback.
+- Rewinding a replay still rebuilds from the start, so it takes as long as before; it no longer
+  blocks the window while applying packets. Needs testing in the app. Snapshots during playback
+  would make it faster.
 
 ## Fixed
 
@@ -18,8 +19,8 @@ write the findings here, stop. Nothing here has been compiled or run unless it s
 
 Done:
 
-1. Replay studio: `studio/spline.rs`, `camera.rs`, `configuration.rs`. Besides the yaw bug: the
-   spline is called "centripetal" in its comment but is the uniform kind (minor).
+1. Replay studio: `studio/spline.rs`, `camera.rs`, `configuration.rs`. Fixed the yaw bug and a
+   comment that called the spline "centripetal".
 
 Next, in order:
 
