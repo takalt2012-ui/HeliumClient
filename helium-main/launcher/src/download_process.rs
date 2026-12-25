@@ -51,21 +51,14 @@ pub struct Config {
     pub sha256: String,
 }
 
-/// What the button does when there is no `companion-mod.json`.
+/// What the button does when there is no `companion-mod.json`: `launcher/download_process.json`,
+/// built into the launcher. Edit that file and build again to change it.
+///
+/// What it links to is public, so it must hold nothing of Mojang's: the game's files may not be
+/// passed on.
 pub fn default_config() -> Config {
-    Config {
-        button: "Download".into(),
-        description: "Downloads and extracts the Helium client files.".into(),
-        file_name: "Helium client".into(),
-        url: DEFAULT_URL.into(),
-        sha256: String::new(),
-    }
+    parse(include_str!("../download_process.json")).expect("download_process.json is valid")
 }
-
-/// The release archive of Helium's own files. It must hold nothing of Mojang's: a release is
-/// public, and the game's files may not be passed on.
-const DEFAULT_URL: &str =
-    "https://github.com/takalt2012-ui/HeliumClient/releases/download/files-v2/Helium-client.zip";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SourceKind {
@@ -896,11 +889,8 @@ mod tests {
         assert!(parse(&json("").replace(r#""description":"d","#, "")).is_ok());
         let unchecked = parse(&json("").replace(&"ab".repeat(32), "")).unwrap();
         assert_eq!(unchecked.sha256, "");
-        // What the button does without a file.
-        let built_in = default_config();
-        assert_eq!(built_in.file_name, "Helium client");
-        assert!(built_in.sha256.is_empty());
-        assert_eq!(source_kind(&built_in.url), SourceKind::Zip);
+        // The built-in file must load, or the launcher would stop on it.
+        assert!(!default_config().button.is_empty());
     }
 
     #[test]
@@ -1111,15 +1101,13 @@ mod tests {
     }
 
     #[test]
-    fn the_example_file_is_the_built_in_button_and_only_a_file_link_takes_a_hash() {
-        let example = include_str!("../companion-mod.example.json");
-        let config = parse(example).unwrap();
-        assert_eq!(config, default_config());
-        let hash = "0123456789abcdef".repeat(4);
-        let filled = example.replace(r#""sha256": """#, &format!(r#""sha256": "{hash}""#));
-        assert_eq!(parse(&filled).unwrap().sha256, hash);
-        // A Drive folder has no single hash.
-        let folder = filled.replace(&config.url, "https://drive.google.com/drive/folders/1AbC");
+    fn only_a_file_link_takes_a_hash() {
+        let folder = json("")
+            .replace(
+                "https://example.com/a.jar",
+                "https://drive.google.com/drive/folders/1AbC",
+            )
+            .replace("helium-companion.jar", "Helium client");
         assert!(parse(&folder).unwrap_err().contains("folder"));
     }
 

@@ -4,7 +4,7 @@ pub mod agents;
 pub mod backend;
 pub mod browser;
 pub mod build_import;
-pub mod companion_mod;
+pub mod download_process;
 pub mod data_location;
 pub mod datapacks;
 pub mod desktop;

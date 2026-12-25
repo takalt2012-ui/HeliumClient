@@ -1,9 +1,9 @@
 # Download JAR button
 
 The owner page (the sheet that asks you to sign in or play offline) shows a **Download JAR**
-button where **Proceed with download** used to be. It works as it is: it downloads a Google Drive
-folder, subfolders included, to `Helium client` in your Downloads folder. To change its text, description, file name, link or checksum, write a file
-(below): no AI and no new launcher are needed. Without the file the built-in values are used.
+button where **Proceed with download** used to be. Its built-in settings are
+`launcher/download_process.json`: edit that file and build the launcher again to change them for
+everyone. To change them on one computer without a build, write a file (below).
 
 ## Where the file goes
 
@@ -22,17 +22,7 @@ The launcher reads it once when it starts, so **restart the launcher after chang
 
 ## The file
 
-Copy `launcher/companion-mod.example.json` and change what you need:
-
-```json
-{
-  "button": "Download",
-  "description": "",
-  "file_name": "Helium client",
-  "url": "https://drive.google.com/drive/folders/1Lw96EpZ-UWf5uLPC1DPUZOt51lWBa0hN",
-  "sha256": ""
-}
-```
+Copy `launcher/download_process.json` and change what you need.
 
 | Key | Meaning |
 |---|---|
@@ -53,7 +43,7 @@ a file, 20 GB and 20,000 files in all, and `"sha256"` must be `""`.
 
 ## The SHA-256
 
-With `"sha256": ""` (the built-in setting) the download is kept if it is a JAR, and the launcher
+With `"sha256": ""` the download is kept if it is a JAR, and the launcher
 says it was not checked against a hash. With a hash, the download is kept only if its SHA-256 is
 that one. The hash must come from the real file, never guessed. Download the file once yourself, then:
 

@@ -57,7 +57,7 @@ impl Launcher {
         let changed = now != self.toast_seen;
         self.toast_seen = now;
         // The download bar moves on the same drain.
-        changed | horizon_launcher::companion_mod::progress_changed()
+        changed | horizon_launcher::download_process::progress_changed()
     }
 
     /// The top bar's line, on a wide window (`hidden … xl:block`).

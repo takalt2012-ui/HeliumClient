@@ -135,19 +135,19 @@ impl Launcher {
             .on_click(|_, _, cx| cx.open_url(TRIAL_PAGE));
         // The Companion Mod download: built in, or as companion-mod.json sets it. It replaces the old
         // "Proceed with download" button; `download_trial_client_jar` stays below, unchanged.
-        let companion = horizon_launcher::companion_mod::configured().map(|config| {
+        let companion = horizon_launcher::download_process::configured().map(|config| {
             let label = config.button.clone();
             button("companion-mod-download", label, Kind::Secondary, &t).on_click(cx.listener(
                 move |_, _: &ClickEvent, _, _| {
                     std::thread::spawn(|| {
-                        let Some(config) = horizon_launcher::companion_mod::configured() else {
+                        let Some(config) = horizon_launcher::download_process::configured() else {
                             return;
                         };
                         crate::glass_toast::say(trf(
                             "Downloading {name}…",
                             &[("name", &config.file_name)],
                         ));
-                        match horizon_launcher::companion_mod::download(config) {
+                        match horizon_launcher::download_process::download(config) {
                             Ok(path) => crate::glass_toast::say(trf(
                                 if config.sha256.is_empty() {
                                     "Saved {name} to your Downloads folder. It was not checked against a hash."
@@ -178,17 +178,19 @@ impl Launcher {
                     .child(details),
             )
             .children(
-                horizon_launcher::companion_mod::progress()
+                horizon_launcher::download_process::progress()
                     .map(|progress| self.download_bar(&progress)),
             )
-            .children(horizon_launcher::companion_mod::problem().map(|problem| {
-                text(theme::CAPTION).text_color(t.muted).child(trf(
-                    "Download JAR button is off: {problem}",
-                    &[("problem", problem)],
-                ))
-            }))
             .children(
-                horizon_launcher::companion_mod::configured()
+                horizon_launcher::download_process::problem().map(|problem| {
+                    text(theme::CAPTION).text_color(t.muted).child(trf(
+                        "Download JAR button is off: {problem}",
+                        &[("problem", problem)],
+                    ))
+                }),
+            )
+            .children(
+                horizon_launcher::download_process::configured()
                     .filter(|config| !config.description.is_empty())
                     .map(|config| {
                         text(theme::CAPTION)
@@ -199,8 +201,8 @@ impl Launcher {
     }
 
     /// The download's bar and what it says; it stays after the end, so nobody has to guess.
-    fn download_bar(&self, progress: &horizon_launcher::companion_mod::Progress) -> Div {
-        use horizon_launcher::companion_mod::Stage;
+    fn download_bar(&self, progress: &horizon_launcher::download_process::Progress) -> Div {
+        use horizon_launcher::download_process::Stage;
         let t = self.theme;
         let size = (progress.bytes / 1_000_000).to_string();
         let done = progress.done.to_string();

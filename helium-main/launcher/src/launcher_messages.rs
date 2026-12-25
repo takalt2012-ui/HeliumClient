@@ -621,7 +621,7 @@ impl Launcher {
         // A Play that waited for its version, or for another start (a pre-launch command's
         // Stop among it) to finish, starts as soon as nothing else is starting.
         changed |= self.start_queued_play();
-        changed |= horizon_launcher::companion_mod::progress_changed();
+        changed |= horizon_launcher::download_process::progress_changed();
         if changed {
             cx.notify();
         }
